@@ -27,7 +27,9 @@ define_cli_error!(
 /// `<digest>` is taken from the binaries, so it changes when one of them
 /// changes and only then. CloudFormation updates a function's code only when
 /// its `S3Key` changes, so a template that builds the key from the returned
-/// prefix deploys every new build and leaves unchanged functions alone.
+/// prefix deploys every new build, and leaves the functions alone when no
+/// binary changed. One digest covers all the binaries: a change to one gives
+/// every function a new key.
 pub async fn cargo_lambda_build_to_s3(
     pr: &Printer,
     ex: &Executor,
