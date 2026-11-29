@@ -33,3 +33,7 @@ of the services it calls; `aws` is all of them.
   that is the consumer's configuration.
 - Process execution is `tokio::process` through `Executor`
   (`ex.execute…`), never `std::process::Command`.
+- `flake.nix` exports `lambda-build-tools`, the programs the `aws-lambda`
+  and `aws-sam` helpers run (cargo-lambda with its zig, cmake and make for
+  `aws-lc-sys`). Consumers put it in their devshell, so a change there reaches
+  them only when they update their `flake.lock`.
