@@ -1,4 +1,4 @@
-use crate::{define_cli_error, CliError, Printer};
+use crate::{define_cli_error, CliError, Printer, UserCancelled};
 use aws_sdk_iam::{
     types::{AccessKeyMetadata, StatusType},
     Client,
@@ -9,8 +9,13 @@ use super::shared_config::aws_config_from_profile;
 define_cli_error!(IamError, "Error running AWS IAM command.");
 define_cli_error!(
     IamAccessKeyLimitReached,
-    "User '{username}' already has {key_count} access keys and key rotation mode is None.",
-    { username: &str, key_count: usize }
+    "User '{username}' already has two active access keys ({key_ids}), the most IAM allows. Revoke one before creating another.",
+    { username: &str, key_ids: &str }
+);
+define_cli_error!(
+    IamAccessKeyNotFound,
+    "Access key '{access_key_id}' does not belong to user '{username}'.",
+    { access_key_id: &str, username: &str }
 );
 define_cli_error!(
     IamAccessKeyNullAfterCreate,
@@ -20,6 +25,26 @@ define_cli_error!(
 pub struct IamAccessKeyCredentials {
     pub access_key_id: String,
     pub secret_access_key: String,
+}
+
+/// A new access key, created next to the one it replaces.
+pub struct IamAccessKeyRotation {
+    pub credentials: IamAccessKeyCredentials,
+    /// The user's other active key, which stays active until it is revoked.
+    pub previous_access_key_id: Option<String>,
+}
+
+impl IamAccessKeyRotation {
+    /// Tells the operator how to retire the previous key: `revoke_command`,
+    /// followed by the key id.
+    pub fn print_revoke_hint(&self, printer: &Printer, revoke_command: &str) {
+        match &self.previous_access_key_id {
+            None => printer.info("This was the user's first access key."),
+            Some(access_key_id) => printer.warn(&format!(
+                "After installing and testing the replacement, revoke the old key with:\n{revoke_command} {access_key_id}"
+            )),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -47,7 +72,97 @@ pub async fn create_access_key_for_user(
     rotation: KeyRotation,
 ) -> Result<IamAccessKeyCredentials, CliError> {
     let client = Client::new(&aws_config_from_profile(profile, region).await);
-    let mut existing_keys = list_access_keys(&client, username).await?;
+    create_access_key(printer, &client, username, rotation).await
+}
+
+/// Creates a replacement access key for an IAM user whose current key stays
+/// active, so that the consumer can switch over before the old key is
+/// revoked. Fails if the user already has two active keys.
+///
+/// Prints a caution that the secret cannot be retrieved again; the caller
+/// prints the credentials in the form its consumer needs, then
+/// [`IamAccessKeyRotation::print_revoke_hint`].
+pub async fn rotate_access_key_for_user(
+    printer: &Printer,
+    profile: &str,
+    region: &str,
+    username: &str,
+) -> Result<IamAccessKeyRotation, CliError> {
+    let client = Client::new(&aws_config_from_profile(profile, region).await);
+    let credentials = create_access_key(printer, &client, username, KeyRotation::None).await?;
+    let previous_access_key_id = active_key_ids(&list_access_keys(&client, username).await?)
+        .find(|id| *id != credentials.access_key_id);
+    printer.caution_box(
+        "Store these credentials now. AWS will not reveal the secret again. The previous key remains active until you explicitly revoke it.",
+    );
+    Ok(IamAccessKeyRotation {
+        credentials,
+        previous_access_key_id,
+    })
+}
+
+/// Deletes one of the user's access keys, after asking the operator to
+/// confirm when `confirm` is set. Refuses a key id the user does not own.
+pub async fn revoke_access_key_for_user(
+    printer: &Printer,
+    profile: &str,
+    region: &str,
+    username: &str,
+    access_key_id: &str,
+    confirm: bool,
+) -> Result<(), CliError> {
+    let client = Client::new(&aws_config_from_profile(profile, region).await);
+    let owned = list_access_keys(&client, username)
+        .await?
+        .iter()
+        .any(|key| key.access_key_id() == Some(access_key_id));
+    if !owned {
+        return Err(IamAccessKeyNotFound::new(access_key_id, username));
+    }
+    if confirm
+        && !printer.yes_no(&format!(
+            "Permanently revoke access key '{access_key_id}' of user '{username}'?"
+        ))?
+    {
+        return Err(UserCancelled::new());
+    }
+    delete_access_key(printer, &client, username, access_key_id).await?;
+    printer.success(&format!("Revoked access key '{access_key_id}'."));
+    Ok(())
+}
+
+/// The ids of the user's active access keys.
+pub async fn list_active_access_keys_for_user(
+    profile: &str,
+    region: &str,
+    username: &str,
+) -> Result<Vec<String>, CliError> {
+    let client = Client::new(&aws_config_from_profile(profile, region).await);
+    Ok(active_key_ids(&list_access_keys(&client, username).await?).collect())
+}
+
+/// Deletes one of the user's access keys, active or not.
+pub async fn delete_access_key_for_user(
+    printer: &Printer,
+    profile: &str,
+    region: &str,
+    username: &str,
+    access_key_id: &str,
+) -> Result<(), CliError> {
+    let client = Client::new(&aws_config_from_profile(profile, region).await);
+    delete_access_key(printer, &client, username, access_key_id).await
+}
+
+// Internal.
+// ----------------------------------------------------------------------------
+
+async fn create_access_key(
+    printer: &Printer,
+    client: &Client,
+    username: &str,
+    rotation: KeyRotation,
+) -> Result<IamAccessKeyCredentials, CliError> {
+    let mut existing_keys = list_access_keys(client, username).await?;
 
     // Clean up any inactive keys.
     let inactive_key_ids = existing_keys
@@ -56,34 +171,35 @@ pub async fn create_access_key_for_user(
         .filter_map(key_id)
         .collect::<Vec<_>>();
     for access_key_id in inactive_key_ids {
-        delete_access_key(printer, &client, username, &access_key_id).await?;
+        delete_access_key(printer, client, username, &access_key_id).await?;
     }
 
-    existing_keys = list_access_keys(&client, username).await?;
+    existing_keys = list_access_keys(client, username).await?;
 
     match rotation {
         KeyRotation::DeleteAll => {
             for access_key_id in existing_keys.iter().filter_map(key_id).collect::<Vec<_>>() {
-                delete_access_key(printer, &client, username, &access_key_id).await?;
+                delete_access_key(printer, client, username, &access_key_id).await?;
             }
         }
         KeyRotation::DeleteOldest => {
             if existing_keys.len() >= 2 {
                 if let Some(access_key_id) = pick_oldest_key(&existing_keys) {
-                    delete_access_key(printer, &client, username, &access_key_id).await?;
+                    delete_access_key(printer, client, username, &access_key_id).await?;
                 }
             }
         }
         KeyRotation::DeleteNewest => {
             if existing_keys.len() >= 2 {
                 if let Some(access_key_id) = pick_newest_key(&existing_keys) {
-                    delete_access_key(printer, &client, username, &access_key_id).await?;
+                    delete_access_key(printer, client, username, &access_key_id).await?;
                 }
             }
         }
         KeyRotation::None => {
             if existing_keys.len() >= 2 {
-                return Err(IamAccessKeyLimitReached::new(username, existing_keys.len()));
+                let key_ids = existing_keys.iter().filter_map(key_id).collect::<Vec<_>>();
+                return Err(IamAccessKeyLimitReached::new(username, &key_ids.join(", ")));
             }
         }
     }
@@ -103,38 +219,17 @@ pub async fn create_access_key_for_user(
     })
 }
 
-/// The ids of the user's active access keys.
-pub async fn list_active_access_keys_for_user(
-    profile: &str,
-    region: &str,
-    username: &str,
-) -> Result<Vec<String>, CliError> {
-    let client = Client::new(&aws_config_from_profile(profile, region).await);
-    Ok(list_access_keys(&client, username)
-        .await?
-        .iter()
-        .filter(|key| key.status() == Some(&StatusType::Active))
-        .filter_map(key_id)
-        .collect())
-}
-
-/// Deletes one of the user's access keys, active or not.
-pub async fn delete_access_key_for_user(
-    printer: &Printer,
-    profile: &str,
-    region: &str,
-    username: &str,
-    access_key_id: &str,
-) -> Result<(), CliError> {
-    let client = Client::new(&aws_config_from_profile(profile, region).await);
-    delete_access_key(printer, &client, username, access_key_id).await
-}
-
 // Helpers.
 // ----------------------------------------------------------------------------
 
 fn key_id(key: &AccessKeyMetadata) -> Option<String> {
     key.access_key_id().map(|v| v.to_string())
+}
+
+fn active_key_ids(keys: &[AccessKeyMetadata]) -> impl Iterator<Item = String> + '_ {
+    keys.iter()
+        .filter(|key| key.status() == Some(&StatusType::Active))
+        .filter_map(key_id)
 }
 
 fn created_at_epoch_seconds(key: &AccessKeyMetadata) -> i64 {
