@@ -51,6 +51,9 @@ aws-smithy-runtime-api = { version = "^1.7.3", optional = true }
 base64 = { version = "^0.22.1", optional = true }
 hex = { version = "^0.4.3", optional = true }
 
+# Feature `aws-lambda`.
+zip = { version = "^9.5.1", default-features = false, features = ["deflate-flate2"], optional = true }
+
 # Feature `docker`.
 bollard = { version = "^0.21.0", optional = true }
 
@@ -110,7 +113,7 @@ aws-ecr = ["aws-base", "dep:aws-sdk-ecr", "dep:base64"]
 aws-ecs = ["aws-autoscaling", "dep:aws-sdk-ecs"]
 aws-iam = ["aws-base", "dep:aws-sdk-iam"]
 # cargo-lambda and SAM builds.
-aws-lambda = ["aws-s3"]
+aws-lambda = ["aws-s3", "dep:zip"]
 aws-logs = ["aws-base", "dep:aws-sdk-cloudwatchlogs"]
 aws-route53 = ["aws-base", "dep:aws-sdk-route53"]
 aws-route53domains = ["aws-base", "dep:aws-sdk-route53domains"]
