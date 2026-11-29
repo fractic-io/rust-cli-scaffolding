@@ -45,11 +45,7 @@ pub async fn s3_create_bucket_if_not_exists(
         client
             .create_bucket()
             .bucket(bucket)
-            .create_bucket_configuration(
-                CreateBucketConfiguration::builder()
-                    .location_constraint(region.into())
-                    .build(),
-            )
+            .set_create_bucket_configuration(create_bucket_configuration(region))
             .send()
             .await
             .map_err(|e| S3Error::with_debug(&e))?;
@@ -59,6 +55,17 @@ pub async fn s3_create_bucket_if_not_exists(
         pr.info(&format!("Bucket '{}' already exists.", bucket));
         Ok(false)
     }
+}
+
+/// What `CreateBucket` takes to place a bucket in `region`. us-east-1 is S3's
+/// default location and the one region that must not be named: S3 answers a
+/// request that names it with `InvalidLocationConstraint`.
+fn create_bucket_configuration(region: &str) -> Option<CreateBucketConfiguration> {
+    (region != "us-east-1").then(|| {
+        CreateBucketConfiguration::builder()
+            .location_constraint(region.into())
+            .build()
+    })
 }
 
 /// Deterministically derives a globally unique yet obsure bucket name. Since
@@ -342,4 +349,24 @@ pub async fn s3_create_folder_placeholder(
         bucket, key
     ));
     Ok(())
+}
+
+// Tests.
+// ----------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use aws_sdk_s3::types::BucketLocationConstraint;
+
+    use super::create_bucket_configuration;
+
+    #[test]
+    fn only_the_default_region_goes_unnamed() {
+        assert!(create_bucket_configuration("us-east-1").is_none());
+        assert_eq!(
+            create_bucket_configuration("ap-northeast-2")
+                .and_then(|configuration| configuration.location_constraint),
+            Some(BucketLocationConstraint::ApNortheast2)
+        );
+    }
 }
