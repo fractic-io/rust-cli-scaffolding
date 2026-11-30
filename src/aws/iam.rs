@@ -6,6 +6,9 @@ use aws_sdk_iam::{
 
 use super::shared_config::aws_config_from_profile;
 
+// Definitions.
+// ----------------------------------------------------------------------------
+
 define_cli_error!(IamError, "Error running AWS IAM command.");
 define_cli_error!(
     IamAccessKeyLimitReached,
@@ -35,8 +38,8 @@ pub struct IamAccessKeyRotation {
 }
 
 impl IamAccessKeyRotation {
-    /// Tells the operator how to retire the previous key: `revoke_command`,
-    /// followed by the key id.
+    /// Prints the command that revokes the previous key (`revoke_command`
+    /// followed by the key id), or that the user had no previous key.
     pub fn print_revoke_hint(&self, printer: &Printer, revoke_command: &str) {
         match &self.previous_access_key_id {
             None => printer.info("This was the user's first access key."),
@@ -60,6 +63,9 @@ pub enum KeyRotation {
     None,
 }
 
+// Public interface.
+// ----------------------------------------------------------------------------
+
 /// Creates a fresh access key for an IAM user.
 ///
 /// IAM supports at most 2 active keys per user. Set `rotation` to specify how
@@ -75,12 +81,34 @@ pub async fn create_access_key_for_user(
     create_access_key(printer, &client, username, rotation).await
 }
 
-/// Creates a replacement access key for an IAM user whose current key stays
-/// active, so that the consumer can switch over before the old key is
+/// The ids of the user's active access keys.
+pub async fn list_active_access_keys_for_user(
+    profile: &str,
+    region: &str,
+    username: &str,
+) -> Result<Vec<String>, CliError> {
+    let client = Client::new(&aws_config_from_profile(profile, region).await);
+    Ok(active_key_ids(&list_access_keys(&client, username).await?).collect())
+}
+
+/// Deletes one of the user's access keys, active or not.
+pub async fn delete_access_key_for_user(
+    printer: &Printer,
+    profile: &str,
+    region: &str,
+    username: &str,
+    access_key_id: &str,
+) -> Result<(), CliError> {
+    let client = Client::new(&aws_config_from_profile(profile, region).await);
+    delete_access_key(printer, &client, username, access_key_id).await
+}
+
+/// Creates a replacement access key for an IAM user and leaves the current
+/// key active, so that the consumer can switch over before the old key is
 /// revoked. Fails if the user already has two active keys.
 ///
-/// Prints a caution that the secret cannot be retrieved again; the caller
-/// prints the credentials in the form its consumer needs, then
+/// Prints a caution that AWS will not show the secret again. The caller then
+/// prints the credentials in the form its consumer needs, followed by
 /// [`IamAccessKeyRotation::print_revoke_hint`].
 pub async fn rotate_access_key_for_user(
     printer: &Printer,
@@ -129,28 +157,6 @@ pub async fn revoke_access_key_for_user(
     delete_access_key(printer, &client, username, access_key_id).await?;
     printer.success(&format!("Revoked access key '{access_key_id}'."));
     Ok(())
-}
-
-/// The ids of the user's active access keys.
-pub async fn list_active_access_keys_for_user(
-    profile: &str,
-    region: &str,
-    username: &str,
-) -> Result<Vec<String>, CliError> {
-    let client = Client::new(&aws_config_from_profile(profile, region).await);
-    Ok(active_key_ids(&list_access_keys(&client, username).await?).collect())
-}
-
-/// Deletes one of the user's access keys, active or not.
-pub async fn delete_access_key_for_user(
-    printer: &Printer,
-    profile: &str,
-    region: &str,
-    username: &str,
-    access_key_id: &str,
-) -> Result<(), CliError> {
-    let client = Client::new(&aws_config_from_profile(profile, region).await);
-    delete_access_key(printer, &client, username, access_key_id).await
 }
 
 // Internal.
