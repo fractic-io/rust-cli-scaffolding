@@ -94,9 +94,9 @@ impl CliErrorContext {
 }
 
 /// Reports a CLI error being constructed to the process-wide error sink of
-/// `fractic-server-error`: a failure as kind `internal`, a user error as `user`. A
-/// cancel is the user backing out, not an error, and is not reported. Called
-/// by `define_cli_error!`; not for direct use.
+/// `fractic-server-error`: a failure as kind `internal`, a user error as
+/// `user`. A cancel is the user backing out, not an error, and is not
+/// reported. Called by `define_cli_error!`; not for direct use.
 #[doc(hidden)]
 pub fn __report_cli_error(
     kind: CliErrorKind,
@@ -259,7 +259,7 @@ define_cli_error!(@kind CliErrorKind::Cancelled, UserCancelled, "User cancelled 
 struct FromServerError(fractic_server_error::ServerError, Vec<&'static str>);
 
 impl CliErrorTrait for FromServerError {
-    /// A user error, as its record calls it, is written for the user.
+    /// A user error exactly when the error's record has kind `user`.
     fn kind(&self) -> CliErrorKind {
         match ErrorKind::of(&*self.0) {
             ErrorKind::User => CliErrorKind::User,
