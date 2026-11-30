@@ -1,7 +1,8 @@
 # fractic-cli-scaffolding
 
 The toolkit for operator and terminal CLIs: `Tty` (sections, printer,
-executor, user preferences in `~/.fractic_cli.yaml`), `CliError` +
+executor, user preferences in `~/.fractic_cli.yaml`), text cut and padded to
+terminal columns (`cut`, `fit`, `display_width`), `CliError` +
 `define_cli_error!`, user input (basic prompts, `Selectable` selectors, vim
 editing), files (AES-GCM encryption, placeholders, tar, temporary dirs),
 `DeploymentEnv` / `DeploymentColor`, `define_parameterized_string!`, and
