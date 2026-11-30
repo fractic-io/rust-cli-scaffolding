@@ -1,7 +1,7 @@
 use std::fmt;
 
 use colored::Colorize;
-use fractic_server_error::{ServerErrorBehaviour, ServerErrorTag};
+use fractic_server_error::{ErrorKind, ServerErrorTag};
 
 const PRINT_WIDTH: usize = 80;
 
@@ -94,7 +94,7 @@ impl CliErrorContext {
 }
 
 /// Reports a CLI error being constructed to the process-wide error sink of
-/// `fractic-server-error`: a failure as kind `cli`, a user error as `user`. A
+/// `fractic-server-error`: a failure as kind `internal`, a user error as `user`. A
 /// cancel is the user backing out, not an error, and is not reported. Called
 /// by `define_cli_error!`; not for direct use.
 #[doc(hidden)]
@@ -108,8 +108,8 @@ pub fn __report_cli_error(
     context: &str,
 ) {
     let kind = match kind {
-        CliErrorKind::Failure => fractic_server_error::ErrorKind::Cli,
-        CliErrorKind::User => fractic_server_error::ErrorKind::User,
+        CliErrorKind::Failure => ErrorKind::Internal,
+        CliErrorKind::User => ErrorKind::User,
         CliErrorKind::Cancelled => return,
     };
     fractic_server_error::__report(
@@ -259,16 +259,14 @@ define_cli_error!(@kind CliErrorKind::Cancelled, UserCancelled, "User cancelled 
 struct FromServerError(fractic_server_error::ServerError, Vec<&'static str>);
 
 impl CliErrorTrait for FromServerError {
-    /// A message the API forwards to its client is written for the user.
+    /// A user error, as its record calls it, is written for the user.
     fn kind(&self) -> CliErrorKind {
-        match self.0.behaviour() {
-            ServerErrorBehaviour::ForwardToClient
-            | ServerErrorBehaviour::LogWarningForwardToClient => CliErrorKind::User,
-            ServerErrorBehaviour::LogErrorForwardToClient
-            | ServerErrorBehaviour::LogWarningSendFixedMsgToClient(_)
-            | ServerErrorBehaviour::LogErrorSendFixedMsgToClient(_)
-            | ServerErrorBehaviour::ReturnInternalServerError
-            | ServerErrorBehaviour::ReturnUnauthorized => CliErrorKind::Failure,
+        match ErrorKind::of(&*self.0) {
+            ErrorKind::User => CliErrorKind::User,
+            ErrorKind::Critical
+            | ErrorKind::Internal
+            | ErrorKind::Client
+            | ErrorKind::Sensitive => CliErrorKind::Failure,
         }
     }
     fn tag(&self) -> Option<String> {
@@ -307,14 +305,16 @@ impl From<fractic_server_error::ServerError> for CliError {
 mod tests {
     use std::sync::{Mutex, OnceLock};
 
-    use fractic_server_error::{define_internal_error, define_user_error, install_error_sink};
+    use fractic_server_error::{
+        define_client_error, define_internal_error, define_temporary_error, define_user_error,
+        install_error_sink,
+    };
 
     use super::*;
 
     /// `(fingerprint, kind)` of every error the process-wide sink saw.
-    fn reported() -> &'static Mutex<Vec<(String, fractic_server_error::ErrorKind)>> {
-        static SEEN: OnceLock<Mutex<Vec<(String, fractic_server_error::ErrorKind)>>> =
-            OnceLock::new();
+    fn reported() -> &'static Mutex<Vec<(String, ErrorKind)>> {
+        static SEEN: OnceLock<Mutex<Vec<(String, ErrorKind)>>> = OnceLock::new();
         SEEN.get_or_init(|| {
             install_error_sink(Box::new(|event| {
                 if let Some(seen) = SEEN.get() {
@@ -374,28 +374,30 @@ mod tests {
                 .find(|(seen, _)| seen == fingerprint)
                 .map(|(_, kind)| *kind)
         };
-        assert_eq!(
-            kind_of(Broke::FINGERPRINT),
-            Some(fractic_server_error::ErrorKind::Cli)
-        );
-        assert_eq!(
-            kind_of(NothingToSelect::FINGERPRINT),
-            Some(fractic_server_error::ErrorKind::User)
-        );
+        assert_eq!(kind_of(Broke::FINGERPRINT), Some(ErrorKind::Internal));
+        assert_eq!(kind_of(NothingToSelect::FINGERPRINT), Some(ErrorKind::User));
         assert_eq!(kind_of(UserCancelled::FINGERPRINT), None);
     }
 
     #[test]
     fn a_server_error_is_a_user_error_when_its_message_is_for_the_client() {
         define_user_error!(NotFound, "No such story.");
+        define_temporary_error!(Reconfiguring, "Try again in a minute.");
         define_internal_error!(Unreachable, "Database unreachable.");
+        define_client_error!(BadRequest, "Malformed request.");
 
         let user: CliError = NotFound::new().into();
         assert_eq!(user.kind(), CliErrorKind::User);
         assert!(!user.to_string().contains(file!()));
 
+        let temporary: CliError = Reconfiguring::new().into();
+        assert_eq!(temporary.kind(), CliErrorKind::User);
+
         let failure: CliError = Unreachable::new().into();
         assert_eq!(failure.kind(), CliErrorKind::Failure);
         assert!(failure.to_string().contains(file!()));
+
+        let client: CliError = BadRequest::new().into();
+        assert_eq!(client.kind(), CliErrorKind::Failure);
     }
 }
