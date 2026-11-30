@@ -164,7 +164,7 @@ pub async fn deploy_stack_from_dir(
     parameters.insert("DeployBucket".to_string(), bucket.to_string());
 
     let client = Client::new(&aws_config_from_profile(profile, region).await);
-    let stack = StackSource {
+    let stack = PreparedDeployment {
         client: &client,
         stack_name,
         template_url: format!(
@@ -193,14 +193,16 @@ pub async fn deploy_stack_from_dir(
 // Internal.
 // ----------------------------------------------------------------------------
 
-struct StackSource<'a> {
+/// A deployment whose template URL and parameters are resolved, sent as a
+/// create, a direct update or a change set.
+struct PreparedDeployment<'a> {
     client: &'a Client,
     stack_name: &'a str,
     template_url: String,
     parameters: Vec<Parameter>,
 }
 
-impl StackSource<'_> {
+impl PreparedDeployment<'_> {
     async fn create(&self, pr: &Printer) -> Result<(), CliError> {
         let stack_name = self.stack_name;
         pr.info(&format!(
