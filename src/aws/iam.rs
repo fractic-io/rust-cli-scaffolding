@@ -117,9 +117,10 @@ pub async fn rotate_access_key_for_user(
     username: &str,
 ) -> Result<IamAccessKeyRotation, CliError> {
     let client = Client::new(&aws_config_from_profile(profile, region).await);
+    // Read before the key is created: once it exists, a failure would lose a
+    // secret that AWS never shows again.
+    let previous_access_key_id = active_key_ids(&list_access_keys(&client, username).await?).next();
     let credentials = create_access_key(printer, &client, username, KeyRotation::None).await?;
-    let previous_access_key_id = active_key_ids(&list_access_keys(&client, username).await?)
-        .find(|id| *id != credentials.access_key_id);
     printer.caution_box(
         "Store these credentials now. AWS will not reveal the secret again. The previous key remains active until you explicitly revoke it.",
     );
