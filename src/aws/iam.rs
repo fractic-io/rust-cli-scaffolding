@@ -30,26 +30,6 @@ pub struct IamAccessKeyCredentials {
     pub secret_access_key: String,
 }
 
-/// A new access key, created next to the one it replaces.
-pub struct IamAccessKeyRotation {
-    pub credentials: IamAccessKeyCredentials,
-    /// The user's other active key, which stays active until it is revoked.
-    pub previous_access_key_id: Option<String>,
-}
-
-impl IamAccessKeyRotation {
-    /// Prints the command that revokes the previous key (`revoke_command`
-    /// followed by the key id), or that the user had no previous key.
-    pub fn print_revoke_hint(&self, printer: &Printer, revoke_command: &str) {
-        match &self.previous_access_key_id {
-            None => printer.info("This was the user's first access key."),
-            Some(access_key_id) => printer.warn(&format!(
-                "After installing and testing the replacement, revoke the old key with:\n{revoke_command} {access_key_id}"
-            )),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum KeyRotation {
     /// If max active keys is exceeded, delete the oldest key.
@@ -91,43 +71,47 @@ pub async fn list_active_access_keys_for_user(
     Ok(active_key_ids(&list_access_keys(&client, username).await?).collect())
 }
 
-/// Deletes one of the user's access keys, active or not.
-pub async fn delete_access_key_for_user(
-    printer: &Printer,
-    profile: &str,
-    region: &str,
-    username: &str,
-    access_key_id: &str,
-) -> Result<(), CliError> {
-    let client = Client::new(&aws_config_from_profile(profile, region).await);
-    delete_access_key(printer, &client, username, access_key_id).await
-}
-
 /// Creates a replacement access key for an IAM user and leaves the current
 /// key active, so that the consumer can switch over before the old key is
 /// revoked. Fails if the user already has two active keys.
 ///
-/// Prints a caution that AWS will not show the secret again. The caller then
-/// prints the credentials in the form its consumer needs, followed by
-/// [`IamAccessKeyRotation::print_revoke_hint`].
+/// Prints the new credentials as `format_credentials` renders them for the
+/// consumer, between a caution that AWS will not show the secret again and
+/// the command that revokes the previous key (`revoke_command` followed by
+/// the key id). If `format_credentials` fails, the raw key is printed
+/// instead before its error is returned, so that the secret is not lost.
 pub async fn rotate_access_key_for_user(
     printer: &Printer,
     profile: &str,
     region: &str,
     username: &str,
-) -> Result<IamAccessKeyRotation, CliError> {
+    revoke_command: &str,
+    format_credentials: impl FnOnce(&IamAccessKeyCredentials) -> Result<String, CliError>,
+) -> Result<(), CliError> {
     let client = Client::new(&aws_config_from_profile(profile, region).await);
     // Read before the key is created: once it exists, a failure would lose a
     // secret that AWS never shows again.
     let previous_access_key_id = active_key_ids(&list_access_keys(&client, username).await?).next();
     let credentials = create_access_key(printer, &client, username, KeyRotation::None).await?;
+
     printer.caution_box(
         "Store these credentials now. AWS will not reveal the secret again. The previous key remains active until you explicitly revoke it.",
     );
-    Ok(IamAccessKeyRotation {
-        credentials,
-        previous_access_key_id,
-    })
+    let formatted = format_credentials(&credentials);
+    printer.important(&match &formatted {
+        Ok(block) => block.clone(),
+        Err(_) => format!(
+            "AWS_ACCESS_KEY_ID={}\nAWS_SECRET_ACCESS_KEY={}",
+            credentials.access_key_id, credentials.secret_access_key
+        ),
+    });
+    match previous_access_key_id {
+        None => printer.info("This was the user's first access key."),
+        Some(access_key_id) => printer.warn(&format!(
+            "After installing and testing the replacement, revoke the old key with:\n{revoke_command} {access_key_id}"
+        )),
+    }
+    formatted.map(|_| ())
 }
 
 /// Deletes one of the user's access keys, after asking the operator to
