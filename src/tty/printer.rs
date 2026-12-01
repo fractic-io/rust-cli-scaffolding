@@ -240,7 +240,13 @@ fn notify_relay() -> Option<(String, Vec<String>)> {
     Some((words.next()?, words.collect()))
 }
 
-#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(unused_variables))]
+#[cfg_attr(
+    not(all(unix, not(target_os = "macos"))),
+    allow(
+        unused_variables,
+        reason = "`kind` sets the urgency, which only the Linux notification API has"
+    )
+)]
 fn show_notification(kind: NotifyKind, title: &str, message: &str) {
     if ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
         .iter()
