@@ -11,9 +11,9 @@ and networking (SSH, SCP, DNS, sockets).
 
 One crate. `src/lib.rs` re-exports the core modules (`cli_error`,
 `common_entities`, `config`, `files`, `general`, `processing`, `tty`,
-`user_input`) always and `aws`, `docker`, `flutter`, `git`, `image`,
-`networking` behind the features of the same names. A feature module's
-dependencies are optional and enabled by its feature in `Cargo.toml`.
+`user_input`) always, `aws` behind `aws-base`, and `docker`, `flutter`,
+`git`, `image`, `networking` behind the features of the same names. A feature
+module's dependencies are optional and enabled by its feature in `Cargo.toml`.
 `src/aws/` has one file per AWS service, each behind its own `aws-<service>`
 feature (`src/aws/mod.rs`), so that a consumer compiles only the SDK crates
 of the services it calls; `aws` is all of them.
