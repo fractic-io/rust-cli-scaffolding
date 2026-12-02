@@ -13,12 +13,16 @@ pub fn display_width(text: &str) -> usize {
 }
 
 /// `text`, or as much of it as fits in `cols` columns with "…" after it. A wide character that
-/// would straddle the edge is dropped as well, so the result can be one column short.
+/// would straddle the edge is dropped as well, so the result can be one column short. Nothing fits
+/// in zero columns, not even the "…".
 pub fn cut(text: &str, cols: usize) -> String {
     if text.width() <= cols {
         return text.to_string();
     }
-    let room = cols.saturating_sub(1);
+    if cols == 0 {
+        return String::new();
+    }
+    let room = cols - 1;
     let end = text
         .char_indices()
         .map(|(i, c)| i + c.len_utf8())
@@ -63,6 +67,7 @@ mod tests {
         // A wide character that would straddle the edge is dropped.
         assert_eq!(cut("대법원인터넷등기소", 8), "대법원…");
         assert_eq!(cut("Jane", 1), "…");
+        assert_eq!(cut("Jane", 0), "");
     }
 
     #[test]
@@ -73,6 +78,7 @@ mod tests {
         assert_eq!(fit("Jane Doe Ltd", 6), "Jane …");
         // A space fills the column of the dropped wide character.
         assert_eq!(fit("대법원인터넷등기소", 8), "대법원… ");
+        assert_eq!(fit("Jane", 0), "");
         for s in [
             "Jane",
             "등기부등본 열람",
