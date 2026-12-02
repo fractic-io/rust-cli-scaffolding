@@ -95,15 +95,15 @@ impl<'a> SshConnectOptions<'a> {
     }
 
     /// These options as `-o` arguments, which `ssh`, `scp` and `sshfs` all
-    /// accept, with what every connection of this module uses: only the
-    /// given key, unknown host keys added and changed ones refused, and the
-    /// keepalive. For a command the caller runs itself, such as `ssh -N -L`
-    /// or the `-e` of sshuttle.
+    /// accept, with what every connection of this module uses: unknown host
+    /// keys added and changed ones refused, and the keepalive. A given key is
+    /// the only one offered; without one, the agent's keys are offered too.
+    /// For a command the caller runs itself, such as `ssh -N -L` or the `-e`
+    /// of sshuttle.
     pub fn ssh_options(&self) -> Vec<String> {
-        [
+        let mut options = vec![
             format!("Port={}", self.port_or_default()),
             format!("IdentityFile={}", self.identity_file_or_default()),
-            "IdentitiesOnly=yes".to_string(),
             format!("UserKnownHostsFile={}", self.known_hosts_file_or_default()),
             "StrictHostKeyChecking=accept-new".to_string(),
             format!(
@@ -111,10 +111,14 @@ impl<'a> SshConnectOptions<'a> {
                 self.connect_timeout_or_default().as_secs()
             ),
             format!("ServerAliveInterval={}", SERVER_ALIVE_INTERVAL.as_secs()),
-        ]
-        .into_iter()
-        .flat_map(|option| ["-o".to_string(), option])
-        .collect()
+        ];
+        if self.identity_file.is_some() {
+            options.push("IdentitiesOnly=yes".to_string());
+        }
+        options
+            .into_iter()
+            .flat_map(|option| ["-o".to_string(), option])
+            .collect()
     }
 }
 
@@ -506,13 +510,21 @@ mod tests {
             [
                 "Port=2282",
                 "IdentityFile=/keys/id",
-                "IdentitiesOnly=yes",
                 "UserKnownHostsFile=/keys/known_hosts",
                 "StrictHostKeyChecking=accept-new",
                 "ConnectTimeout=2",
                 "ServerAliveInterval=30",
+                "IdentitiesOnly=yes",
             ]
         );
+    }
+
+    #[test]
+    fn ssh_options_without_a_key_leave_the_agents_keys_on_offer() {
+        let options = SshConnectOptions::default().ssh_options();
+
+        assert!(options.contains(&"IdentityFile=~/.ssh/id_rsa".to_string()));
+        assert!(!options.contains(&"IdentitiesOnly=yes".to_string()));
     }
 
     #[test]
