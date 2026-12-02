@@ -1,5 +1,4 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum TextAlign {
     Left,
     Center,
@@ -15,7 +14,6 @@ pub enum Corner {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum Corners {
     All,
     Only(Corner),

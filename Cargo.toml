@@ -108,7 +108,8 @@ aws = [
 aws-base = ["dep:aws-config", "dep:aws-sdk-sts", "dep:aws-smithy-runtime-api"]
 aws-acm = ["aws-base", "dep:aws-sdk-acm"]
 aws-autoscaling = ["aws-base", "dep:aws-sdk-autoscaling"]
-aws-cloudformation = ["aws-base", "dep:aws-sdk-cloudformation", "dep:chrono"]
+# Stack deployment uploads its templates to S3.
+aws-cloudformation = ["aws-s3", "dep:aws-sdk-cloudformation", "dep:chrono"]
 aws-cognito = ["aws-base", "dep:aws-sdk-cognitoidentityprovider"]
 aws-ecr = ["aws-base", "dep:aws-sdk-ecr", "dep:base64"]
 aws-ecs = ["aws-autoscaling", "dep:aws-sdk-ecs"]
