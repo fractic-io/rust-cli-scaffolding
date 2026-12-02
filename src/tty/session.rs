@@ -16,8 +16,6 @@ pub struct Tty {
     printer: Printer,
     user_preferences: UserPreferences,
     executor: Executor,
-    /// Set once Ctrl-C ends an exec section.
-    interrupted: bool,
 }
 
 impl Tty {
@@ -31,7 +29,6 @@ impl Tty {
             printer,
             user_preferences,
             executor,
-            interrupted: false,
         })
     }
 
@@ -94,10 +91,7 @@ impl Tty {
         Box::pin(async move {
             let result = select! {
                 result = f(&mut self.printer, &mut self.executor) => result,
-                _ = signal::ctrl_c() => {
-                    self.interrupted = true;
-                    Err(UserCancelled::new())
-                }
+                _ = signal::ctrl_c() => Err(UserCancelled::new()),
             };
             local_printer.section_end(&result);
             result
@@ -117,7 +111,7 @@ impl Tty {
             }
             Err(e) => {
                 eprintln!("{e}");
-                if self.interrupted || e.kind() == CliErrorKind::Cancelled {
+                if e.kind() == CliErrorKind::Cancelled {
                     std::process::exit(EXIT_CANCELLED)
                 }
                 let head = {
