@@ -47,14 +47,6 @@ pub async fn scp_upload_files<'a>(
     files: Vec<&PathBuf>,
     destination: &str,
 ) -> Result<(), CliError> {
-    let connect_opt = connect_options.unwrap_or_default();
-    let port = connect_opt.port_or_default().to_string();
-    let identity_file = connect_opt.identity_file_or_default();
-    let known_hosts_file = connect_opt.known_hosts_file_or_default();
-    let connect_timeout = connect_opt.connect_timeout_or_default();
-    let known_hosts_opt = format!("UserKnownHostsFile={}", known_hosts_file);
-    let connect_timeout_opt = format!("ConnectTimeout={}", connect_timeout.as_secs());
-
     let scp_sources = files
         .iter()
         .map(|f| {
@@ -88,18 +80,8 @@ pub async fn scp_upload_files<'a>(
         }
     }
 
-    let mut args = vec![
-        "-P",
-        &port,
-        "-i",
-        &identity_file,
-        "-o",
-        "StrictHostKeyChecking=accept-new",
-        "-o",
-        &known_hosts_opt,
-        "-o",
-        &connect_timeout_opt,
-    ];
+    let options = connect_options.unwrap_or_default().ssh_options();
+    let mut args: Vec<&str> = options.iter().map(String::as_str).collect();
     args.extend(scp_sources);
     args.push(&scp_dest);
 
