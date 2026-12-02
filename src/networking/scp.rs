@@ -188,30 +188,12 @@ pub async fn scp_download_file<'a>(
     remote_path: &str,
     local_path: &str,
 ) -> Result<(), CliError> {
-    let connect_opt = connect_options.unwrap_or_default();
-    let port = connect_opt.port_or_default().to_string();
-    let identity_file = connect_opt.identity_file_or_default();
-    let known_hosts_file = connect_opt.known_hosts_file_or_default();
-    let connect_timeout = connect_opt.connect_timeout_or_default();
-    let known_hosts_opt = format!("UserKnownHostsFile={}", known_hosts_file);
-    let connect_timeout_opt = format!("ConnectTimeout={}", connect_timeout.as_secs());
     let source = format!("{}@{}:{}", user, hostname, remote_path);
 
-    let args = vec![
-        "-P",
-        &port,
-        "-i",
-        &identity_file,
-        "-p",
-        "-o",
-        "StrictHostKeyChecking=accept-new",
-        "-o",
-        &known_hosts_opt,
-        "-o",
-        &connect_timeout_opt,
-        &source,
-        local_path,
-    ];
+    let options = connect_options.unwrap_or_default().ssh_options();
+    let mut args = vec!["-p"]; // Preserve modification times.
+    args.extend(options.iter().map(String::as_str));
+    args.extend([source.as_str(), local_path]);
     ex.execute("scp", &args, IOMode::Silent).await?;
 
     Ok(())
