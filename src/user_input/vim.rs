@@ -1,4 +1,4 @@
-use crate::{define_cli_error, with_written_to_tmp_file, CliError};
+use crate::{define_cli_error, require_attended, with_written_to_tmp_file, CliError};
 
 define_cli_error!(VimError, "Vim error: {details}.", { details: &str });
 
@@ -12,6 +12,7 @@ pub fn vim_custom(
     line_wrap: bool,
     start_insert_mode_if_empty: bool,
 ) -> Result<Option<String>, CliError> {
+    require_attended("The editor")?;
     let has_initial_text = text.is_some();
 
     let edited = with_written_to_tmp_file(text.unwrap_or_default(), |path| {
@@ -50,4 +51,21 @@ pub fn vim_custom(
         "" => None,
         x => Some(x.to_string()),
     })
+}
+
+// Tests.
+// ----------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use crate::user_input::unattended_tests::{assert_unattended_failure, with_unattended};
+
+    use super::*;
+
+    #[test]
+    fn an_unattended_command_opens_no_editor() {
+        with_unattended(true, || {
+            assert_unattended_failure(vim(Some("text".to_string())), "The editor");
+        });
+    }
 }

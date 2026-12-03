@@ -4,7 +4,10 @@ use std::{
     time::Duration,
 };
 
-use crate::{define_cli_error, s3_create_bucket_if_not_exists, s3_upload_dir, CliError, Printer};
+use crate::{
+    define_cli_error, define_cli_user_error, s3_create_bucket_if_not_exists, s3_upload_dir,
+    unattended, CliError, Printer, UNATTENDED_ENV,
+};
 use aws_sdk_cloudformation::{
     client::Waiters,
     error::SdkError,
@@ -35,6 +38,11 @@ define_cli_error!(
     "Failed to deploy CloudFormation stack '{stack_name}'.",
     { stack_name: &str }
 );
+define_cli_user_error!(
+    ChangeSetNeedsSomeone,
+    "The update of stack '{stack_name}' goes through a change set that someone applies in the AWS console, and this command runs unattended ({switch} is set). Pass --no-verify to update the stack directly.",
+    { stack_name: &str, switch: &str }
+);
 
 const DEPLOY_WAIT_TIMEOUT: Duration = Duration::from_secs(30 * 60); // 30 minutes
 
@@ -59,7 +67,9 @@ pub struct StackDeployment<'a> {
     /// Parameters of the root template, other than `DeployBucket`.
     pub parameters: HashMap<String, String>,
     /// Update an existing stack directly instead of through a change set
-    /// that the user applies in the AWS console.
+    /// that the user applies in the AWS console. Commands offer it as
+    /// `--no-verify`, the flag the error of `require_stack_update_attended`
+    /// names.
     pub no_verify: bool,
 }
 
@@ -141,6 +151,22 @@ pub async fn require_stack_output(
     .unwrap())
 }
 
+/// Fails when the deployment would wait for someone to apply its change set
+/// (an existing stack, without `no_verify`) in an unattended command.
+/// `deploy_stack_from_dir` checks this before it uploads anything; a command
+/// that builds for minutes first calls it before the build.
+pub async fn require_stack_update_attended(
+    profile: &str,
+    region: &str,
+    stack_name: &str,
+    no_verify: bool,
+) -> Result<(), CliError> {
+    if unattended() && !no_verify && stack_exists(profile, region, stack_name).await? {
+        return Err(ChangeSetNeedsSomeone::new(stack_name, UNATTENDED_ENV));
+    }
+    Ok(())
+}
+
 /// Uploads the templates and deploys the stack. A new stack is created
 /// directly, since a change set cannot create one; an existing stack is
 /// updated through a change set unless `no_verify` is set.
@@ -159,6 +185,7 @@ pub async fn deploy_stack_from_dir(
         no_verify,
     } = deployment;
 
+    require_stack_update_attended(profile, region, stack_name, no_verify).await?;
     s3_create_bucket_if_not_exists(pr, profile, region, bucket).await?;
     s3_upload_dir(pr, profile, region, bucket, TEMPLATE_PREFIX, template_dir).await?;
     parameters.insert("DeployBucket".to_string(), bucket.to_string());

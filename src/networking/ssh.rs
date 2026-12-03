@@ -1,5 +1,6 @@
 use crate::{
-    define_cli_error, CliError, CriticalError, Executor, IOMode, InvalidUTF8, NotifyKind, Printer,
+    define_cli_error, require_attended, CliError, CriticalError, Executor, IOMode, InvalidUTF8,
+    Printer,
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveTime};
 use nix::unistd;
@@ -323,11 +324,8 @@ pub async fn ssh_cache_identity(
             "Caching SSH identity file '{}'...",
             identity_file.display()
         ));
-        pr.notify(
-            NotifyKind::Attention,
-            "Input Required",
-            "Enter SSH passphrase...",
-        );
+        require_attended("The SSH passphrase prompt")?;
+        pr.input_required("Enter SSH passphrase...");
         ex.execute(
             "ssh-add",
             &[
