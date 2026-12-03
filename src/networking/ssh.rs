@@ -11,6 +11,11 @@ use std::time::{Duration, Instant};
 
 use crate::{kill_open_sockets_on_port, wait_until_socket_open};
 
+/// How often every connection asks the server for an answer. After three
+/// unanswered requests the connection ends, so that a command whose route
+/// died fails instead of hanging.
+const SERVER_ALIVE_INTERVAL: Duration = Duration::from_secs(30);
+
 define_cli_error!(
     InvalidSshRequest,
     "Failed to send SSH request: {details}.",
@@ -87,6 +92,33 @@ impl<'a> SshConnectOptions<'a> {
 
     pub fn connect_timeout_or_default(&self) -> Duration {
         self.connect_timeout.unwrap_or(Duration::from_secs(10))
+    }
+
+    /// These options as `-o` arguments, which `ssh`, `scp` and `sshfs` all
+    /// accept, with what every connection of this module uses: unknown host
+    /// keys added and changed ones refused, and the keepalive. A given key is
+    /// the only one offered; without one, the agent's keys are offered too.
+    /// For a command the caller runs itself, such as `ssh -N -L` or the `-e`
+    /// of sshuttle.
+    pub fn ssh_options(&self) -> Vec<String> {
+        let mut options = vec![
+            format!("Port={}", self.port_or_default()),
+            format!("IdentityFile={}", self.identity_file_or_default()),
+            format!("UserKnownHostsFile={}", self.known_hosts_file_or_default()),
+            "StrictHostKeyChecking=accept-new".to_string(),
+            format!(
+                "ConnectTimeout={}",
+                self.connect_timeout_or_default().as_secs()
+            ),
+            format!("ServerAliveInterval={}", SERVER_ALIVE_INTERVAL.as_secs()),
+        ];
+        if self.identity_file.is_some() {
+            options.push("IdentitiesOnly=yes".to_string());
+        }
+        options
+            .into_iter()
+            .flat_map(|option| ["-o".to_string(), option])
+            .collect()
     }
 }
 
@@ -203,24 +235,11 @@ pub async fn forward_port<'a>(
         )),
     }
 
-    let connect_opt = connect_options.unwrap_or_default();
-    let ssh_port = connect_opt.port_or_default().to_string();
-    let identity_file = connect_opt.identity_file_or_default();
-    let known_hosts_file = connect_opt.known_hosts_file_or_default();
-    let connect_timeout = connect_opt.connect_timeout_or_default();
-
     if force_close_existing {
         kill_open_sockets_on_port(pr, local_port)?;
     }
 
-    let session = SessionBuilder::default()
-        .known_hosts_check(KnownHosts::Add)
-        .keyfile(identity_file)
-        .user_known_hosts_file(known_hosts_file)
-        .connect_timeout(connect_timeout)
-        .connect(format!("ssh://{}@{}:{}", user, hostname, ssh_port))
-        .await
-        .map_err(|e| SshConnectionError::with_debug(&e))?;
+    let session = connect(user, hostname, connect_options).await?;
 
     session
         .request_port_forward(
@@ -331,21 +350,7 @@ pub async fn ssh_exec_command<'a>(
     program: &str,
     args: &[&str],
 ) -> Result<String, CliError> {
-    let connect_opt = connect_options.unwrap_or_default();
-    let port = connect_opt.port_or_default().to_string();
-    let identity_file = connect_opt.identity_file_or_default();
-    let known_hosts_file = connect_opt.known_hosts_file_or_default();
-    let connect_timeout = connect_opt.connect_timeout_or_default();
-
-    let session = SessionBuilder::default()
-        .known_hosts_check(KnownHosts::Add)
-        .keyfile(identity_file)
-        .user_known_hosts_file(known_hosts_file)
-        .connect_timeout(connect_timeout)
-        .connect(format!("ssh://{}@{}:{}", user, hostname, port))
-        .await
-        .map_err(|e| SshConnectionError::with_debug(&e))?;
-
+    let session = connect(user, hostname, connect_options).await?;
     let out = session
         .command(program)
         .args(args)
@@ -363,15 +368,7 @@ pub async fn ssh_attach<'a>(
     connect_options: Option<SshConnectOptions<'a>>,
     attach_options: Option<SshAttachOptions<'_>>,
 ) -> Result<(), CliError> {
-    let connect_opt = connect_options.unwrap_or_default();
     let attach_opt = attach_options.unwrap_or_default();
-
-    let port = connect_opt.port_or_default().to_string();
-    let identity_file = connect_opt.identity_file_or_default();
-    let known_hosts_file = connect_opt.known_hosts_file_or_default();
-    let connect_timeout = connect_opt.connect_timeout_or_default();
-    let known_hosts_opt = format!("UserKnownHostsFile={}", known_hosts_file);
-    let connect_timeout_opt = format!("ConnectTimeout={}", connect_timeout.as_secs());
     let address = format!("{}@{}", user, hostname);
 
     let command = match (attach_opt.inactivity_timeout, attach_opt.command) {
@@ -389,18 +386,8 @@ pub async fn ssh_attach<'a>(
         (None, None) => "exec $SHELL -l".to_string(),
     };
 
-    let mut args = vec![
-        "-p",
-        &port,
-        "-i",
-        &identity_file,
-        "-o",
-        "StrictHostKeyChecking=accept-new",
-        "-o",
-        &known_hosts_opt,
-        "-o",
-        &connect_timeout_opt,
-    ];
+    let options = connect_options.unwrap_or_default().ssh_options();
+    let mut args: Vec<&str> = options.iter().map(String::as_str).collect();
     args.extend(attach_opt.ssh_args.iter().map(String::as_str));
     args.extend(["-t", &address, &command]);
 
@@ -415,14 +402,7 @@ pub async fn sshfs<'a>(
     connect_options: Option<SshConnectOptions<'a>>,
     sudo_fallback: bool,
 ) -> Result<(), CliError> {
-    let connect_opt = connect_options.unwrap_or_default();
-    let port = connect_opt.port_or_default().to_string();
-    let known_hosts_file = connect_opt.known_hosts_file_or_default();
-    let identity_file = connect_opt.identity_file_or_default();
-    let connect_timeout = connect_opt.connect_timeout_or_default();
-    let known_hosts_opt = format!("UserKnownHostsFile={}", known_hosts_file);
-    let identity_file_opt = format!("IdentityFile={}", identity_file);
-    let connect_timeout_opt = format!("ConnectTimeout={}", connect_timeout.as_secs());
+    let options = connect_options.unwrap_or_default().ssh_options();
 
     let user_has_write_permissions = match fs::metadata(local_path) {
         Ok(meta) => {
@@ -436,19 +416,8 @@ pub async fn sshfs<'a>(
     };
 
     let common_args = {
-        let mut args = vec![
-            "-f", // Foreground.
-            "-p", // Change port.
-            &port,
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-            "-o",
-            &known_hosts_opt,
-            "-o",
-            &identity_file_opt,
-            "-o",
-            &connect_timeout_opt,
-        ];
+        let mut args = vec!["-f"]; // Foreground.
+        args.extend(options.iter().map(String::as_str));
         if cfg!(target_os = "macos") {
             // Prevent .DS_Store & ._* files:
             args.extend_from_slice(&["-o", "noappledouble"]);
@@ -487,9 +456,76 @@ pub async fn sshfs<'a>(
     }
 }
 
+/// An SSH master connection through the `openssh` crate, set up like the
+/// `ssh` commands of `SshConnectOptions::ssh_options`.
+async fn connect(
+    user: &str,
+    hostname: &str,
+    connect_options: Option<SshConnectOptions<'_>>,
+) -> Result<Session, CliError> {
+    let connect_opt = connect_options.unwrap_or_default();
+    SessionBuilder::default()
+        .known_hosts_check(KnownHosts::Add)
+        .keyfile(connect_opt.identity_file_or_default())
+        .user_known_hosts_file(connect_opt.known_hosts_file_or_default())
+        .connect_timeout(connect_opt.connect_timeout_or_default())
+        .server_alive_interval(SERVER_ALIVE_INTERVAL)
+        .connect(format!(
+            "ssh://{}@{}:{}",
+            user,
+            hostname,
+            connect_opt.port_or_default()
+        ))
+        .await
+        .map_err(|e| SshConnectionError::with_debug(&e))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::stderr_indicates_host_key_changed;
+    use super::{stderr_indicates_host_key_changed, SshConnectOptions};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    #[test]
+    fn ssh_options_are_o_pairs_with_the_keepalive() {
+        let key = PathBuf::from("/keys/id");
+        let known_hosts = PathBuf::from("/keys/known_hosts");
+        let options = SshConnectOptions {
+            port: Some(2282),
+            identity_file: Some(&key),
+            known_hosts_file: Some(&known_hosts),
+            connect_timeout: Some(Duration::from_secs(2)),
+        }
+        .ssh_options();
+
+        assert!(options.chunks(2).all(|pair| pair[0] == "-o"));
+        let values: Vec<&str> = options
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            values,
+            [
+                "Port=2282",
+                "IdentityFile=/keys/id",
+                "UserKnownHostsFile=/keys/known_hosts",
+                "StrictHostKeyChecking=accept-new",
+                "ConnectTimeout=2",
+                "ServerAliveInterval=30",
+                "IdentitiesOnly=yes",
+            ]
+        );
+    }
+
+    #[test]
+    fn ssh_options_without_a_key_leave_the_agents_keys_on_offer() {
+        let options = SshConnectOptions::default().ssh_options();
+
+        assert!(options.contains(&"IdentityFile=~/.ssh/id_rsa".to_string()));
+        assert!(!options.contains(&"IdentitiesOnly=yes".to_string()));
+    }
 
     #[test]
     fn host_key_changed_error_is_terminal() {

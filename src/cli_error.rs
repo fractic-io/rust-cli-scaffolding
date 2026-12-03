@@ -148,10 +148,13 @@ macro_rules! define_cli_error {
 
         impl $name {
             /// Stable grouping key: `module_path!()::TypeName`.
-            #[allow(dead_code)]
+            #[allow(
+                dead_code,
+                reason = "read only by the constructors, which a crate may declare an error without calling"
+            )]
             pub const FINGERPRINT: &str = concat!(module_path!(), "::", stringify!($name));
 
-            #[allow(dead_code)]
+            #[allow(dead_code, reason = "a crate may raise an error only through `with_debug`")]
             #[allow(
                 clippy::new_ret_no_self,
                 reason = "callers rely on `new` returning the boxed `CliError`"
@@ -177,7 +180,7 @@ macro_rules! define_cli_error {
                 Box::new(error)
             }
 
-            #[allow(dead_code)]
+            #[allow(dead_code, reason = "a crate may raise an error only through `new`")]
             #[track_caller]
             pub fn with_debug<D>(
                 $($arg: $argtype,)*
