@@ -3,8 +3,9 @@
 //! Lambda bootstraps must be linked against a glibc no newer than AL2023's
 //! (2.34) with the standard `/lib/ld-linux-*.so.1` interpreter. On NixOS hosts
 //! the default toolchain produces unusable binaries (Nix store INTERP / too-new
-//! GLIBC). cargo-lambda + zig handles this when given a glibc-pinned target;
-//! the util flake also wraps `cargo-lambda` to rewrite `--arm64`/`--x86-64`.
+//! GLIBC). cargo-lambda links through zig with these variables set, which
+//! avoids both. The tools are this repository's flake output
+//! `lambda-build-tools`.
 
 /// provided.al2023 glibc floor.
 pub const LAMBDA_AL2023_GLIBC: &str = "2.34";
