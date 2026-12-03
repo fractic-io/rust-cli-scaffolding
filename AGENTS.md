@@ -34,6 +34,7 @@ of the services it calls; `aws` is all of them.
 - Process execution is `tokio::process` through `Executor`
   (`ex.execute…`), never `std::process::Command`.
 - `flake.nix` exports `lambda-build-tools`, the programs the `aws-lambda`
-  helpers run (cargo-lambda with its zig, cmake and make for `aws-lc-sys`).
-  Consumers put it in their devshell, so a change there reaches them only
-  when they update their `flake.lock`.
+  helpers run: the SAM CLI, cargo-lambda with its zig, and cmake and make for
+  `aws-lc-sys`. Consumers put it in their devshell and have its `nixpkgs`
+  follow theirs, so a change there reaches them only when they update their
+  `flake.lock`.
