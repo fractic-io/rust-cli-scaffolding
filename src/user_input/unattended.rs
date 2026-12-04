@@ -11,10 +11,9 @@ use crate::{define_cli_user_error, CliError};
 // ----------------------------------------------------------------------------
 
 /// Set to anything but empty or `0`, this environment variable says that
-/// nobody is at the terminal of the commands started with it. Whoever starts
-/// commands unattended sets it for them. A program that does have someone
-/// answering inside such an environment, like a test harness that types the
-/// answers, starts its commands with `0`.
+/// nobody is at the terminal of the commands started with it. A program that
+/// answers for the commands it starts, like a test harness that types into
+/// them, sets it to `0` for them.
 pub const UNATTENDED_ENV: &str = "FRACTIC_CLI_UNATTENDED";
 
 define_cli_user_error!(
@@ -54,9 +53,9 @@ pub fn require_attended(what: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-/// The answer to a question that a flag can answer too: `given`, what the
-/// flag was passed, or else what `ask` returns. An unattended command does
-/// not ask, and fails with an error that names `flag` as written on the
+/// The answer to a question that a flag answers too: `given` when the flag
+/// was passed, otherwise what `ask` returns. An unattended command does not
+/// ask. It fails with an error that names `flag`, which is written as on the
 /// command line (`--color`, `--sandbox, --staging or --production`).
 pub fn given_or_ask<T>(
     flag: &str,

@@ -118,9 +118,10 @@ impl UserPreferences {
         self.answer_pref(key, prompt, None)
     }
 
-    /// [`ask_pref`](Self::ask_pref) for a question that a flag can answer
-    /// too: `given`, what `flag` was passed, is taken and remembered without
-    /// asking. An unattended command with neither names `flag` in its error.
+    /// [`ask_pref`](Self::ask_pref) for a question that a flag answers too.
+    /// When `flag` was passed, its value `given` is taken and remembered
+    /// without asking. An unattended command that has neither that nor a
+    /// remembered answer fails with an error that names `flag`.
     pub fn given_or_ask_pref(
         &mut self,
         flag: &str,
