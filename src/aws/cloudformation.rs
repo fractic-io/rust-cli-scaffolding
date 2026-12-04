@@ -516,8 +516,8 @@ impl<'a> ChangeSet<'a> {
         })
     }
 
-    /// Every change of `change_set`, a name of this stack's or the id of a
-    /// nested stack's change set, across pages.
+    /// Every change of `change_set`, a name of this stack's or the id (ARN)
+    /// of a nested stack's change set, across pages.
     async fn describe_changes(
         &self,
         change_set: &str,
@@ -525,10 +525,13 @@ impl<'a> ChangeSet<'a> {
         let mut changes = Vec::new();
         let mut next_token = None;
         loop {
+            // An id names the change set alone; with the root stack's name
+            // next to it, a nested stack's change set is not found.
+            let by_id = change_set.starts_with("arn:");
             let page = self
                 .client
                 .describe_change_set()
-                .stack_name(self.stack_name)
+                .set_stack_name((!by_id).then(|| self.stack_name.to_string()))
                 .change_set_name(change_set)
                 .set_next_token(next_token)
                 .send()
@@ -558,13 +561,33 @@ impl<'a> ChangeSet<'a> {
         }
     }
 
+    /// Whether the stack's last update executed this change set. The stack
+    /// names it by an id that holds the name: `…:changeSet/<name>/<uuid>`.
+    async fn was_executed(&self) -> Result<bool, CliError> {
+        let stacks = self
+            .client
+            .describe_stacks()
+            .stack_name(self.stack_name)
+            .send()
+            .await
+            .map_err(|e| CloudFormationError::with_debug(&e))?;
+        let marker = format!(":changeSet/{}/", self.name);
+        Ok(stacks
+            .stacks()
+            .first()
+            .is_some_and(|stack| stack.change_set_id().is_some_and(|id| id.contains(&marker))))
+    }
+
     /// Executes the change set, which must still be executable, and waits
     /// for the update.
     async fn execute(&self, pr: &Printer) -> Result<(), CliError> {
         let not_executable =
             |reason: &str| ChangeSetNotExecutable::new(&self.name, self.stack_name, reason);
         let Some(state) = self.describe().await? else {
-            return Err(not_executable("it does not exist"));
+            return Err(not_executable(match self.was_executed().await? {
+                true => "it was executed already",
+                false => "it does not exist",
+            }));
         };
         if state.status() != Some(&ChangeSetStatus::CreateComplete) {
             return Err(not_executable(&format!(
@@ -612,8 +635,12 @@ impl<'a> ChangeSet<'a> {
             self.name, self.name
         ));
         loop {
+            // CloudFormation removes a change set once it executes it.
             let Some(state) = self.describe().await? else {
-                return Err(ChangeSetDeleted::new(&self.name, self.stack_name));
+                match self.was_executed().await? {
+                    true => break,
+                    false => return Err(ChangeSetDeleted::new(&self.name, self.stack_name)),
+                }
             };
             match state.execution_status() {
                 Some(ExecutionStatus::ExecuteInProgress | ExecutionStatus::ExecuteComplete) => {
