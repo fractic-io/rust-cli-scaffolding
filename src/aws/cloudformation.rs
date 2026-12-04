@@ -625,7 +625,7 @@ impl<'a> ChangeSet<'a> {
     async fn wait_until_executed(&self, pr: &Printer) -> Result<(), CliError> {
         pr.notify(
             NotifyKind::Attention,
-            "Changeset ready",
+            "Change Set Ready",
             &format!("Review and execute '{}' in the AWS console.", self.name),
         );
         pr.important(&format!(
