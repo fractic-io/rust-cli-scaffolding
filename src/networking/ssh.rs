@@ -1,5 +1,6 @@
 use crate::{
-    define_cli_error, CliError, CriticalError, Executor, IOMode, InvalidUTF8, NotifyKind, Printer,
+    define_cli_error, define_cli_user_error, unattended, AnnotatableResult as _, CliError,
+    CriticalError, ExecuteOptions, Executor, IOMode, InvalidUTF8, Printer,
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveTime};
 use nix::unistd;
@@ -25,6 +26,10 @@ define_cli_error!(
     SshWaitTimeout,
     "SSH server did not become available within timeout of {timeout_sec}s.",
     { timeout_sec: u64 }
+);
+define_cli_user_error!(
+    SshAgentMissing,
+    "No SSH agent to cache the identity in: SSH_AUTH_SOCK is not set."
 );
 define_cli_error!(
     SshConnectionError,
@@ -259,6 +264,10 @@ pub async fn forward_port<'a>(
     Ok(PortForwardHandle { _session: session })
 }
 
+/// Adds `identity_file` to the SSH agent that `SSH_AUTH_SOCK` names for
+/// `ttl`, asking for its passphrase on the terminal unless the agent already
+/// holds the key. An unattended command adds a key without a passphrase and
+/// fails on one that has one.
 pub async fn ssh_cache_identity(
     pr: &Printer,
     ex: &Executor,
@@ -294,9 +303,9 @@ pub async fn ssh_cache_identity(
             NaiveTime::from_hms_opt(4, 0, 0).expect("hardcoded NaiveTime should be valid"),
         ),
     };
-    let agent_init = ex.execute("ssh-agent", &["-s"], IOMode::Silent).await?;
-    ex.execute("sh", &["-c", &agent_init], IOMode::Silent)
-        .await?;
+    if std::env::var_os("SSH_AUTH_SOCK").is_none_or(|sock| sock.is_empty()) {
+        return Err(SshAgentMissing::new());
+    }
 
     let existing_cached_identities = ex
         .execute("ssh-add", &["-l"], IOMode::Silent)
@@ -323,21 +332,31 @@ pub async fn ssh_cache_identity(
             "Caching SSH identity file '{}'...",
             identity_file.display()
         ));
-        pr.notify(
-            NotifyKind::Attention,
-            "Input Required",
-            "Enter SSH passphrase...",
-        );
-        ex.execute(
-            "ssh-add",
-            &[
-                "-t",
-                &ttl.as_secs().to_string(),
-                &identity_file.display().to_string(),
-            ],
-            IOMode::Attach,
-        )
-        .await?;
+        let ttl = ttl.as_secs().to_string();
+        let identity_file = identity_file.display().to_string();
+        let add = ["-t", ttl.as_str(), identity_file.as_str()];
+        if unattended() {
+            // An askpass program that fails stands in for the terminal: a key
+            // without a passphrase is added, and one with a passphrase fails
+            // at once instead of asking.
+            ex.execute_with_options(
+                "ssh-add",
+                &add,
+                IOMode::Silent,
+                ExecuteOptions {
+                    env: Some(vec![
+                        ("SSH_ASKPASS".to_string(), "false".to_string()),
+                        ("SSH_ASKPASS_REQUIRE".to_string(), "force".to_string()),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .annotate("This command runs unattended, so a passphrase cannot be asked for.")?;
+        } else {
+            pr.input_required("Enter SSH passphrase...");
+            ex.execute("ssh-add", &add, IOMode::Attach).await?;
+        }
     }
     Ok(())
 }

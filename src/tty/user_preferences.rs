@@ -8,7 +8,11 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
-use crate::{define_cli_error, mkdir_p, CliError, NotifyKind, Printer};
+use crate::{
+    define_cli_error, mkdir_p, unattended,
+    user_input::{needs_flag, unanswerable},
+    CliError, Printer,
+};
 
 define_cli_error!(InvalidUserPreferencesFile, "Invalid user preferences file.");
 
@@ -107,13 +111,58 @@ impl UserPreferences {
         Ok(())
     }
 
+    /// Asks a question whose last answer is remembered under `key` and
+    /// offered as the default. An unattended command takes the remembered
+    /// answer without asking, and fails when there is none.
     pub fn ask_pref(&mut self, key: &str, prompt: &str) -> Result<Option<String>, CliError> {
-        let default_value = self.get_pref::<String>(key);
+        self.answer_pref(key, prompt, None)
+    }
 
-        Printer::new().notify(NotifyKind::Attention, "Input Required", prompt);
+    /// [`ask_pref`](Self::ask_pref) for a question that a flag answers too.
+    /// When `flag` was passed, its value `given` is taken and remembered
+    /// without asking. An unattended command that has neither that nor a
+    /// remembered answer fails with an error that names `flag`.
+    pub fn given_or_ask_pref(
+        &mut self,
+        flag: &str,
+        given: Option<String>,
+        key: &str,
+        prompt: &str,
+    ) -> Result<Option<String>, CliError> {
+        self.answer_pref(key, prompt, Some((flag, given)))
+    }
 
-        if let Some(ref default_value) = default_value {
-            print!("{} [{}]: ", prompt, default_value);
+    fn answer_pref(
+        &mut self,
+        key: &str,
+        prompt: &str,
+        flag: Option<(&str, Option<String>)>,
+    ) -> Result<Option<String>, CliError> {
+        let remembered = self.get_pref::<String>(key);
+        let flag = match flag {
+            Some((_, Some(given))) => {
+                if remembered.as_ref() != Some(&given) {
+                    self.set_pref(key, Some(&given))?;
+                }
+                return Ok(Some(given));
+            }
+            Some((flag, None)) => Some(flag),
+            None => None,
+        };
+        if unattended() {
+            return match (remembered, flag) {
+                (Some(remembered), _) => {
+                    Printer::new().info(&format!("{prompt}: {remembered} (remembered)"));
+                    Ok(Some(remembered))
+                }
+                (None, Some(flag)) => Err(needs_flag(flag)),
+                (None, None) => Err(unanswerable(prompt)),
+            };
+        }
+
+        Printer::new().input_required(prompt);
+        if let Some(ref remembered) = remembered {
+            print!("{} [{}]: ", prompt, remembered);
         } else {
             print!("{}: ", prompt);
         }
@@ -121,20 +170,92 @@ impl UserPreferences {
 
         let mut input = String::new();
         io::stdin().read_line(&mut input).unwrap();
-        let input = match input.trim() {
-            "" => None,
-            input => Some(input.to_string()),
-        };
-
-        if input.is_none() && default_value.is_some() {
-            Ok(default_value)
-        } else {
-            self.set_pref(key, input.clone())?;
-            Ok(input)
+        match input.trim() {
+            "" if remembered.is_some() => Ok(remembered),
+            "" => {
+                self.set_pref(key, None::<String>)?;
+                Ok(None)
+            }
+            input => {
+                self.set_pref(key, Some(input))?;
+                Ok(Some(input.to_string()))
+            }
         }
     }
 
     pub fn env_overrides(&self) -> &HashMap<String, String> {
         &self.preferences.env
+    }
+}
+
+// Tests.
+// ----------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use crate::user_input::unattended_tests::{assert_unattended_failure, with_unattended};
+
+    use super::*;
+
+    const KEY: &str = "sandbox_account_id";
+    const PROMPT: &str = "Sandbox account ID";
+    const FLAG: &str = "--sandbox-account-id";
+
+    /// Preferences in a file of their own, with `remembered` saved under `KEY`.
+    fn preferences(remembered: Option<&str>) -> (tempfile::TempDir, UserPreferences) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut preferences = UserPreferences::new(dir.path().join("cli.yaml"), "test").unwrap();
+        preferences.set_pref(KEY, remembered).unwrap();
+        (dir, preferences)
+    }
+
+    fn reloaded(dir: &tempfile::TempDir) -> Option<String> {
+        UserPreferences::new(dir.path().join("cli.yaml"), "test")
+            .unwrap()
+            .get_pref(KEY)
+    }
+
+    #[test]
+    fn an_unattended_command_takes_the_remembered_answer() {
+        with_unattended(true, || {
+            let (_dir, mut preferences) = preferences(Some("123456789012"));
+            let expected = Some("123456789012".to_string());
+            assert_eq!(preferences.ask_pref(KEY, PROMPT).unwrap(), expected);
+            assert_eq!(
+                preferences
+                    .given_or_ask_pref(FLAG, None, KEY, PROMPT)
+                    .unwrap(),
+                expected
+            );
+        });
+    }
+
+    #[test]
+    fn an_unattended_command_with_nothing_remembered_names_the_question_or_its_flag() {
+        with_unattended(true, || {
+            let (_dir, mut preferences) = preferences(None);
+            assert_unattended_failure(preferences.ask_pref(KEY, PROMPT), "\"Sandbox account ID\"");
+            assert_unattended_failure(
+                preferences.given_or_ask_pref(FLAG, None, KEY, PROMPT),
+                "pass --sandbox-account-id.",
+            );
+        });
+    }
+
+    #[test]
+    fn a_given_answer_is_taken_and_remembered_without_asking() {
+        for unattended in [false, true] {
+            with_unattended(unattended, || {
+                let (dir, mut preferences) = preferences(Some("123456789012"));
+                let given = Some("210987654321".to_string());
+                assert_eq!(
+                    preferences
+                        .given_or_ask_pref(FLAG, given.clone(), KEY, PROMPT)
+                        .unwrap(),
+                    given
+                );
+                assert_eq!(reloaded(&dir), given);
+            });
+        }
     }
 }

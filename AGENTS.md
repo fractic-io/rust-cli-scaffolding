@@ -25,6 +25,14 @@ of the services it calls; `aws` is all of them.
   report each failure and user error, but not a cancel, to
   `fractic-server-error`'s process-wide error sink. A CLI that installs the
   sink so records its own errors next to the server errors.
+- A command started with `FRACTIC_CLI_UNATTENDED` set has nobody to answer
+  it (`src/user_input/unattended.rs`). Whatever waits for input (a prompt, a
+  pause, an editor, a child that asks for a password) calls
+  `require_attended` first, so that such a command fails at once instead of
+  waiting. A question a flag can answer goes through `given_or_ask`, or
+  `given_or_ask_pref` when its last answer is remembered, and the failure
+  then names the flag. Such a command raises no notification
+  (`Printer::notify`).
 - An AWS helper is a free `pub async fn` in `src/aws/<service>.rs`. A new
   service gets a `mod` and `pub use` in `src/aws/mod.rs` behind a new
   `aws-<service>` feature, which `aws` lists; a terminal / file / input
@@ -33,3 +41,8 @@ of the services it calls; `aws` is all of them.
   that is the consumer's configuration.
 - Process execution is `tokio::process` through `Executor`
   (`ex.execute…`), never `std::process::Command`.
+- `flake.nix` exports `lambda-build-tools`, the programs the `aws-lambda`
+  helpers run: the SAM CLI, cargo-lambda with its zig, and cmake and make for
+  `aws-lc-sys`. Consumers put it in their devshell and have its `nixpkgs`
+  follow theirs, so a change there reaches them only when they update their
+  `flake.lock`.

@@ -28,7 +28,8 @@ tar = "^0.4.43"
 tempfile = "^3.14.0"
 textwrap = "^0.16.1"
 tokio = { version = "^1.42.0", features = ["macros", "signal", "io-std", "io-util", "time", "process"] }
-unicode-width = "^0.2.2"
+# Stays at the first 0.2 release, which has `UnicodeWidthStr::width`: `ratatui 0.29` requires `=0.2.0`.
+unicode-width = "^0.2"
 uuid = { version = "^1.11.0", features = ["v4"] }
 
 # Features `aws-*`.
@@ -80,7 +81,7 @@ futures-util = { version = "^0.3.31", optional = true }
 walkdir = { version = "^2.5.0", optional = true }
 
 [dev-dependencies]
-tokio = { version = "^1.42.0", features = ["rt", "macros"] }
+tokio = { version = "^1.42.0", features = ["rt", "macros", "test-util"] }
 
 [features]
 default = []

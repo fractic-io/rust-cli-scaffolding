@@ -4,7 +4,7 @@ use std::pin::Pin;
 
 use tokio::{select, signal};
 
-use crate::{CliError, CliErrorKind, NotifyKind, UserCancelled};
+use crate::{require_attended, CliError, CliErrorKind, NotifyKind, UserCancelled};
 
 use super::{Executor, Printer, UserPreferences};
 
@@ -36,17 +36,16 @@ impl Tty {
         self.printer.subcommand_separator(subcommand);
     }
 
+    /// Asks for the sudo password unless sudo runs without one, so that the
+    /// commands that follow do not stop to ask.
     pub async fn cache_sudo(&self) -> Result<(), CliError> {
         if !self.executor.sudo_is_cached().await {
+            require_attended("The sudo password prompt")?;
             self.printer.caution_box(
                 "This script requires sudo. Enter your password to cache credentials for the \
                  duration of the script.",
             );
-            self.printer.notify(
-                NotifyKind::Attention,
-                "Input Required",
-                "Enter sudo password...",
-            );
+            self.printer.input_required("Enter sudo password...");
             self.executor.cache_sudo().await?;
             self.printer.info("Credentials cached.\n");
         }

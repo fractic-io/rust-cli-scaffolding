@@ -310,22 +310,22 @@ mod tests {
 
     use fractic_server_error::{
         define_client_error, define_internal_error, define_temporary_error, define_user_error,
-        install_error_sink,
+        install_error_sink, ErrorOrigin,
     };
 
     use super::*;
 
-    /// `(fingerprint, kind)` of every error the process-wide sink saw.
+    /// `(fingerprint, kind)` of every error the process-wide sink recorded.
     fn reported() -> &'static Mutex<Vec<(String, ErrorKind)>> {
         static SEEN: OnceLock<Mutex<Vec<(String, ErrorKind)>>> = OnceLock::new();
         SEEN.get_or_init(|| {
-            install_error_sink(Box::new(|event| {
+            install_error_sink(ErrorOrigin::default(), |record| {
                 if let Some(seen) = SEEN.get() {
                     if let Ok(mut seen) = seen.lock() {
-                        seen.push((event.fingerprint.to_owned(), event.kind));
+                        seen.push((record.fingerprint, record.kind));
                     }
                 }
-            }));
+            });
             Mutex::new(Vec::new())
         })
     }
@@ -365,13 +365,15 @@ mod tests {
     }
 
     #[test]
-    fn the_sink_sees_failures_and_user_errors_but_no_cancel() {
-        let seen = reported();
+    fn the_sink_records_failures_and_user_errors_but_no_cancel() {
+        let reported = reported();
         let _failure = Broke::new("disk");
         let _user = NothingToSelect::new();
         let _cancel = UserCancelled::new();
 
-        let seen = seen.lock().unwrap();
+        // A copy, so that no lock is held when an assertion panics: the sink's
+        // panic hook takes it too.
+        let seen = reported.lock().unwrap().clone();
         let kind_of = |fingerprint: &str| {
             seen.iter()
                 .find(|(seen, _)| seen == fingerprint)
