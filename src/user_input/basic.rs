@@ -9,7 +9,7 @@ use super::unattended::require_attended_question;
 
 define_cli_error!(PromptError, "Prompt failed.");
 
-pub(crate) const PRESS_ENTER: &str = "Press Enter to continue...";
+const PRESS_ENTER: &str = "Press Enter to continue...";
 
 /// The error for a failed `inquire` prompt: [`UserCancelled`] for Esc or
 /// Ctrl-C, `failure(&error)` for anything else.

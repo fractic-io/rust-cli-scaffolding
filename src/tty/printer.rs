@@ -12,9 +12,7 @@ use notify_rust::Notification;
 use notify_rust::Urgency;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    continue_after_enter, unattended, user_input::PRESS_ENTER, yes_no, CliError, CliErrorKind,
-};
+use crate::{unattended, yes_no, CliError, CliErrorKind};
 
 /// Status to stdout, warnings and errors to stderr, notifications to the
 /// desktop or to a relay command (`NOTIFY_RELAY_ENV`). While status output is
@@ -121,11 +119,6 @@ impl Printer {
     pub fn yes_no(&self, prompt: &str) -> Result<bool, CliError> {
         self.input_required(prompt);
         yes_no(prompt)
-    }
-
-    pub fn continue_after_enter(&self, message: Option<&str>) -> Result<(), CliError> {
-        self.input_required(message.unwrap_or(PRESS_ENTER));
-        continue_after_enter(message)
     }
 
     /// Tells the user that a question waits for them.
