@@ -18,7 +18,8 @@ use crate::{
 
 /// Status to stdout, warnings and errors to stderr, notifications to the
 /// desktop or to a relay command (`NOTIFY_RELAY_ENV`). While status output is
-/// off (`quiet`), no status and no notifications.
+/// off (`quiet`), no status and no notifications. An unattended command
+/// (`unattended`) raises no notifications either.
 #[derive(Debug, Clone, Default)]
 pub struct Printer;
 
@@ -127,12 +128,9 @@ impl Printer {
         continue_after_enter(message)
     }
 
-    /// Tells the user that a question waits for them, unless nobody attends
-    /// the command and the question fails instead.
+    /// Tells the user that a question waits for them.
     pub(crate) fn input_required(&self, question: &str) {
-        if !unattended() {
-            self.notify(NotifyKind::Attention, "Input Required", question);
-        }
+        self.notify(NotifyKind::Attention, "Input Required", question);
     }
 
     /// Best effort. Does not fail if notifications are not supported.
@@ -140,9 +138,9 @@ impl Printer {
     /// Hands the notification to the relay command when one is set
     /// (`NOTIFY_RELAY_ENV`). Without a relay, or when it fails, shows the
     /// notification directly, unless the process runs inside SSH. Does nothing
-    /// while status output is off (`quiet`).
+    /// while status output is off (`quiet`) or in an unattended command.
     pub fn notify(&self, kind: NotifyKind, title: &str, message: &str) {
-        if quiet() {
+        if !notifies() {
             return;
         }
         match notify_relay() {
@@ -230,6 +228,14 @@ fn status(line: impl std::fmt::Display) {
 // Internal: Notifications.
 // ----------------------------------------------------------------------------
 
+/// Whether a notification is raised. A notification calls a person to a
+/// command they started: one whose output a program reads (`quiet`) or that
+/// nobody attends has no such person, and its failure reaches its caller
+/// through the exit status and stderr.
+fn notifies() -> bool {
+    !quiet() && !unattended()
+}
+
 /// A command that takes over showing notifications, for example to forward
 /// them to another machine: a program and leading arguments, split on
 /// whitespace. The arguments `--app-name <executable name> --kind <NotifyKind>
@@ -312,7 +318,15 @@ fn relay_notification(
 
 #[cfg(test)]
 mod tests {
+    use crate::user_input::unattended_tests::with_unattended;
+
     use super::*;
+
+    #[test]
+    fn an_unattended_command_raises_no_notification() {
+        assert!(with_unattended(false, notifies));
+        assert!(!with_unattended(true, notifies));
+    }
 
     #[test]
     fn notify_kind_has_one_name_in_serde_and_clap() {
