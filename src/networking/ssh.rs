@@ -1,6 +1,6 @@
 use crate::{
-    define_cli_error, require_attended, CliError, CriticalError, Executor, IOMode, InvalidUTF8,
-    Printer,
+    define_cli_error, unattended, AnnotatableResult as _, CliError, CriticalError, ExecuteOptions,
+    Executor, IOMode, InvalidUTF8, Printer,
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveTime};
 use nix::unistd;
@@ -324,18 +324,31 @@ pub async fn ssh_cache_identity(
             "Caching SSH identity file '{}'...",
             identity_file.display()
         ));
-        require_attended("The SSH passphrase prompt")?;
-        pr.input_required("Enter SSH passphrase...");
-        ex.execute(
-            "ssh-add",
-            &[
-                "-t",
-                &ttl.as_secs().to_string(),
-                &identity_file.display().to_string(),
-            ],
-            IOMode::Attach,
-        )
-        .await?;
+        let ttl = ttl.as_secs().to_string();
+        let identity_file = identity_file.display().to_string();
+        let add = ["-t", ttl.as_str(), identity_file.as_str()];
+        if unattended() {
+            // An askpass program that fails stands in for the terminal: a key
+            // without a passphrase is added, and one with a passphrase fails
+            // at once instead of asking.
+            ex.execute_with_options(
+                "ssh-add",
+                &add,
+                IOMode::Silent,
+                ExecuteOptions {
+                    env: Some(vec![
+                        ("SSH_ASKPASS".to_string(), "false".to_string()),
+                        ("SSH_ASKPASS_REQUIRE".to_string(), "force".to_string()),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .annotate("This command runs unattended, so a passphrase cannot be asked for.")?;
+        } else {
+            pr.input_required("Enter SSH passphrase...");
+            ex.execute("ssh-add", &add, IOMode::Attach).await?;
+        }
     }
     Ok(())
 }

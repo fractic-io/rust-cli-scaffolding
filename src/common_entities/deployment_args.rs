@@ -1,10 +1,21 @@
 use clap::Args;
 use strum::IntoEnumIterator as _;
 
-use crate::{given_or_ask, CliError, DeploymentEnv, Selectable as _, UserPreferences};
+use crate::{
+    define_cli_user_error, given_or_ask, CliError, DeploymentEnv, Selectable as _, UserPreferences,
+};
 
 // Definitions.
 // ----------------------------------------------------------------------------
+
+/// The environment flags as an error names them.
+const ENV_FLAGS: &str = "--sandbox, --staging or --production";
+
+define_cli_user_error!(
+    SeveralEnvironments,
+    "Pass only one of {flags}.",
+    { flags: &str }
+);
 
 /// Key under which the sandbox account is remembered in the user preferences.
 const SANDBOX_ACCOUNT_ID_KEY: &str = "sandbox_account_id";
@@ -43,20 +54,25 @@ pub struct SandboxAccountArgs {
 impl DeploymentEnvArgs {
     /// The environment a flag names, or else the one the user selects.
     pub fn get_or_ask(&self) -> Result<DeploymentEnv, CliError> {
-        given_or_ask("--sandbox, --staging or --production", self.given(), || {
-            DeploymentEnv::iter().select()
-        })
+        given_or_ask(ENV_FLAGS, self.given()?, || DeploymentEnv::iter().select())
     }
 
-    fn given(&self) -> Option<DeploymentEnv> {
-        if self.sandbox {
-            Some(DeploymentEnv::Sandbox)
-        } else if self.staging {
-            Some(DeploymentEnv::Staging)
-        } else if self.production {
-            Some(DeploymentEnv::Production)
-        } else {
-            None
+    /// Clap applies the group's exclusion only among flags written at one
+    /// level of the command line, not to one before and one after a
+    /// subcommand, so it is checked here.
+    fn given(&self) -> Result<Option<DeploymentEnv>, CliError> {
+        let given = [
+            (self.sandbox, DeploymentEnv::Sandbox),
+            (self.staging, DeploymentEnv::Staging),
+            (self.production, DeploymentEnv::Production),
+        ]
+        .into_iter()
+        .filter_map(|(passed, env)| passed.then_some(env))
+        .collect::<Vec<_>>();
+        match given.as_slice() {
+            [] => Ok(None),
+            [env] => Ok(Some(*env)),
+            _ => Err(SeveralEnvironments::new(ENV_FLAGS)),
         }
     }
 }
@@ -89,10 +105,17 @@ mod tests {
 
     #[derive(Parser)]
     struct Command {
+        #[command(subcommand)]
+        step: Option<Step>,
         #[command(flatten)]
         env: DeploymentEnvArgs,
         #[command(flatten)]
         sandbox_account: SandboxAccountArgs,
+    }
+
+    #[derive(clap::Subcommand)]
+    enum Step {
+        Infrastructure,
     }
 
     fn preferences() -> (tempfile::TempDir, UserPreferences) {
@@ -139,6 +162,23 @@ mod tests {
             let account = next.sandbox_account.get_or_ask(&mut preferences);
             assert_eq!(account.unwrap(), "123456789012");
         });
+    }
+
+    #[test]
+    fn two_environments_are_refused_wherever_the_flags_stand() {
+        for line in [
+            ["cmd", "--sandbox", "infrastructure", "--production"],
+            ["cmd", "infrastructure", "--sandbox", "--production"],
+        ] {
+            let error = Command::parse_from(line).env.get_or_ask().unwrap_err();
+            assert_eq!(error.kind(), crate::CliErrorKind::User);
+            assert_eq!(
+                error.message(),
+                "Pass only one of --sandbox, --staging or --production."
+            );
+        }
+        let after = Command::parse_from(["cmd", "infrastructure", "--staging"]);
+        assert_eq!(after.env.get_or_ask().unwrap(), DeploymentEnv::Staging);
     }
 
     #[test]
