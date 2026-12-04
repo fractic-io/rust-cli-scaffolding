@@ -1,5 +1,6 @@
 use crate::{
-    define_cli_error, CliError, CriticalError, Executor, IOMode, InvalidUTF8, NotifyKind, Printer,
+    define_cli_error, define_cli_user_error, CliError, CriticalError, Executor, IOMode,
+    InvalidUTF8, NotifyKind, Printer,
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveTime};
 use nix::unistd;
@@ -25,6 +26,10 @@ define_cli_error!(
     SshWaitTimeout,
     "SSH server did not become available within timeout of {timeout_sec}s.",
     { timeout_sec: u64 }
+);
+define_cli_user_error!(
+    SshAgentMissing,
+    "No SSH agent to cache the identity in: SSH_AUTH_SOCK is not set."
 );
 define_cli_error!(
     SshConnectionError,
@@ -259,6 +264,9 @@ pub async fn forward_port<'a>(
     Ok(PortForwardHandle { _session: session })
 }
 
+/// Adds `identity_file` to the SSH agent that `SSH_AUTH_SOCK` names for
+/// `ttl`, asking for its passphrase on the terminal unless the agent already
+/// holds the key.
 pub async fn ssh_cache_identity(
     pr: &Printer,
     ex: &Executor,
@@ -294,9 +302,9 @@ pub async fn ssh_cache_identity(
             NaiveTime::from_hms_opt(4, 0, 0).expect("hardcoded NaiveTime should be valid"),
         ),
     };
-    let agent_init = ex.execute("ssh-agent", &["-s"], IOMode::Silent).await?;
-    ex.execute("sh", &["-c", &agent_init], IOMode::Silent)
-        .await?;
+    if std::env::var_os("SSH_AUTH_SOCK").is_none_or(|sock| sock.is_empty()) {
+        return Err(SshAgentMissing::new());
+    }
 
     let existing_cached_identities = ex
         .execute("ssh-add", &["-l"], IOMode::Silent)
