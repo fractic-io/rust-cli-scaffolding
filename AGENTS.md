@@ -21,10 +21,10 @@ of the services it calls; `aws` is all of them.
 - Test with `--all-features`, and `cargo check --features <f>` for each
   feature alone when a dependency moves. `image` needs ImageMagick 7
   (MagickWand) and libclang at build time, for `magick_rust`'s bindgen.
-- `define_cli_error!` and `define_cli_user_error!` constructors report to
-  `fractic-server-error`'s process-wide error sink, a failure as kind `cli`
-  and a user error as `user`; a cancel is not reported. A CLI that installs
-  the sink so records its own errors next to the server errors.
+- The constructors of `define_cli_error!` and `define_cli_user_error!`
+  report each failure and user error, but not a cancel, to
+  `fractic-server-error`'s process-wide error sink. A CLI that installs the
+  sink so records its own errors next to the server errors.
 - A command started with `FRACTIC_CLI_UNATTENDED` set has nobody to answer
   it (`src/user_input/unattended.rs`). Whatever waits for input (a prompt, a
   pause, an editor, a child that asks for a password) calls
