@@ -19,7 +19,10 @@ pub struct Tty {
 }
 
 impl Tty {
+    /// `script_name` keys the CLI's entry in the preferences file and names the
+    /// application its notifications are shown for.
     pub fn new(preferences_path: PathBuf, script_name: &'static str) -> Result<Self, CliError> {
+        Printer::set_app_name(script_name);
         let printer = Printer::new();
         let user_preferences = UserPreferences::new(preferences_path, script_name)?;
         let executor = Executor::new();

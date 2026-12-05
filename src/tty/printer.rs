@@ -2,7 +2,10 @@ use std::{
     future::Future,
     io::{StdoutLock, Write as _},
     pin::Pin,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
 };
 
 use clap::ValueEnum;
@@ -51,6 +54,12 @@ impl Printer {
     /// status line.
     pub fn set_quiet() {
         QUIET.store(true, Ordering::Relaxed);
+    }
+
+    /// Names the application this process's notifications are shown for. The
+    /// first name set holds.
+    pub(crate) fn set_app_name(name: &'static str) {
+        let _ = APP_NAME.set(name);
     }
 
     pub(crate) fn section_open(&self, title: &str) {
@@ -229,10 +238,25 @@ fn notifies() -> bool {
     !quiet() && !unattended()
 }
 
+/// The application notifications are shown for: the script name the process's
+/// `Tty` was created with. Without a `Tty`, the executable's name, which
+/// notify-rust also shows by default.
+static APP_NAME: OnceLock<&'static str> = OnceLock::new();
+
+fn app_name() -> String {
+    match APP_NAME.get() {
+        Some(name) => (*name).to_owned(),
+        None => std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.file_stem()?.to_string_lossy().into_owned()))
+            .unwrap_or_default(),
+    }
+}
+
 /// A command that takes over showing notifications, for example to forward
 /// them to another machine: a program and leading arguments, split on
-/// whitespace. The arguments `--app-name <executable name> --kind <NotifyKind>
-/// -- <title> <message>` are appended to it. The relay runs without this
+/// whitespace. The arguments `--app-name <app name> --kind <NotifyKind> --
+/// <title> <message>` are appended to it. The relay runs without this
 /// variable, so a relay built on this crate shows its own notifications
 /// directly. A relay that exits non-zero has not delivered the notification,
 /// which is then shown directly.
@@ -261,6 +285,9 @@ fn show_notification(kind: NotifyKind, title: &str, message: &str) {
     }
     let mut notification = Notification::new();
     notification.summary(title).body(message);
+    if let Some(app) = APP_NAME.get() {
+        notification.appname(app);
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     notification.urgency(kind.urgency());
     let _ = notification.show();
@@ -277,18 +304,13 @@ fn relay_notification(
     title: &str,
     message: &str,
 ) {
-    // The name notify-rust would show for this process.
-    let app_name = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.file_stem()?.to_string_lossy().into_owned()))
-        .unwrap_or_default();
     let kind_arg = kind
         .to_possible_value()
         .map(|value| value.get_name().to_owned())
         .unwrap_or_default();
     let child = std::process::Command::new(program)
         .args(leading_args)
-        .args(["--app-name", &app_name, "--kind", &kind_arg])
+        .args(["--app-name", &app_name(), "--kind", &kind_arg])
         .args(["--", title, message])
         .env_remove(NOTIFY_RELAY_ENV)
         .stdin(std::process::Stdio::null())
