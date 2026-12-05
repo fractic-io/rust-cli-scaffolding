@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::Path};
 
-use crate::{ln_s, mkdir_p, rm_rf, CliError, ExecuteOptions, Executor, IOMode, Printer};
+use crate::{CliError, ExecuteOptions, Executor, IOMode, Printer};
 
 use super::lambda_build::lambda_build_env;
 
@@ -13,19 +13,6 @@ pub async fn sam_build(
     pr.info("Building with SAM...");
 
     let mut env = lambda_build_env();
-
-    if let Ok(target_dir) = std::env::var("CARGO_LAMBDA_TARGET_DIR") {
-        pr.info(&format!("Using custom target dir: '{}'.", target_dir));
-
-        // It seems SAM isn't fully compatible with a custom CARGO_TARGET_DIR,
-        // so we need to symlink the expected '/target' directory to our custom
-        // location.
-        let expected_target_dir = project_dir.join("target");
-        rm_rf(&expected_target_dir)?;
-        mkdir_p(&target_dir)?;
-        ln_s(&target_dir, &expected_target_dir)?;
-        env.push(("CARGO_TARGET_DIR".to_string(), target_dir));
-    };
 
     if debug {
         env.push(("SAM_BUILD_MODE".to_string(), "debug".to_string()));
