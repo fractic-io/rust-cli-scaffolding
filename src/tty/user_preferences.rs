@@ -61,13 +61,7 @@ impl UserPreferences {
                     content.trim_start_matches("redirect: ").trim_end(),
                 ))
             } else {
-                Ok((
-                    Some(
-                        serde_yaml::from_str(&content)
-                            .map_err(|e| InvalidUserPreferencesFile::with_debug(&e))?,
-                    ),
-                    path,
-                ))
+                Ok((Some(Self::parse(&content)?), path))
             }
         } else {
             Ok((None, path))
@@ -82,7 +76,18 @@ impl UserPreferences {
             .and_then(|value| serde_yaml::from_value(value.clone()).ok())
     }
 
+    /// Saves `value` under `key`, or forgets the key when `value` is `None`.
+    /// Other CLIs may save to the same file at the same time, so the save
+    /// changes only this key in the file as it is now.
     pub fn set_pref<T: Serialize>(&mut self, key: &str, value: Option<T>) -> Result<(), CliError> {
+        if let Some(parent) = self.preferences_path.parent() {
+            mkdir_p(parent)?;
+        }
+        let _lock = self.lock();
+        if let Ok(content) = fs::read_to_string(&self.preferences_path) {
+            self.preferences = Self::parse(&content)?;
+        }
+
         if let Some(value) = value {
             self.preferences
                 .scripts
@@ -102,10 +107,7 @@ impl UserPreferences {
         }
 
         if let Ok(yaml) = serde_yaml::to_string(&self.preferences) {
-            if let Some(parent) = self.preferences_path.parent() {
-                mkdir_p(parent)?;
-            }
-            let _ = fs::write(&self.preferences_path, yaml);
+            let _ = self.replace_file(&yaml);
         }
 
         Ok(())
@@ -130,6 +132,42 @@ impl UserPreferences {
         prompt: &str,
     ) -> Result<Option<String>, CliError> {
         self.answer_pref(key, prompt, Some((flag, given)))
+    }
+
+    fn parse(content: &str) -> Result<PreferencesFileContent, CliError> {
+        serde_yaml::from_str(content).map_err(|e| InvalidUserPreferencesFile::with_debug(&e))
+    }
+
+    /// Holds other processes' saves off until dropped. `None` when the lock
+    /// cannot be taken; the save then goes ahead unguarded.
+    fn lock(&self) -> Option<fs::File> {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.sibling("lock"))
+            .ok()?;
+        file.lock().ok()?;
+        Some(file)
+    }
+
+    /// Writes a sibling file and renames it over the preferences, so that a
+    /// CLI starting meanwhile reads the old file or the new one, never a
+    /// half-written one.
+    fn replace_file(&self, content: &str) -> io::Result<()> {
+        let temporary = self.sibling(&format!("{}.tmp", std::process::id()));
+        fs::write(&temporary, content)?;
+        fs::rename(&temporary, &self.preferences_path).inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
+    }
+
+    /// `<preferences file>.<suffix>`, next to it.
+    fn sibling(&self, suffix: &str) -> PathBuf {
+        let mut name = self.preferences_path.as_os_str().to_owned();
+        name.push(".");
+        name.push(suffix);
+        PathBuf::from(name)
     }
 
     fn answer_pref(
@@ -213,6 +251,30 @@ mod tests {
         UserPreferences::new(dir.path().join("cli.yaml"), "test")
             .unwrap()
             .get_pref(KEY)
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_cli_saved_since_this_one_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cli.yaml");
+        let mut first = UserPreferences::new(path.clone(), "first").unwrap();
+        let mut second = UserPreferences::new(path.clone(), "second").unwrap();
+        first.set_pref(KEY, Some("111111111111")).unwrap();
+        second.set_pref(KEY, Some("222222222222")).unwrap();
+        first.set_pref("other", Some("kept")).unwrap();
+
+        let reloaded = |script| {
+            let preferences = UserPreferences::new(path.clone(), script).unwrap();
+            (
+                preferences.get_pref::<String>(KEY),
+                preferences.get_pref::<String>("other"),
+            )
+        };
+        assert_eq!(
+            reloaded("first"),
+            (Some("111111111111".into()), Some("kept".into()))
+        );
+        assert_eq!(reloaded("second"), (Some("222222222222".into()), None));
     }
 
     #[test]
