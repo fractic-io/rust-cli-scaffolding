@@ -21,6 +21,9 @@ pub struct UserPreferences {
     preferences: PreferencesFileContent,
     preferences_path: PathBuf,
     script_name: &'static str,
+    /// Whether the last save failed. The file then lacks what this process
+    /// holds, so the next save writes that instead of reloading the file.
+    unsaved: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -47,6 +50,7 @@ impl UserPreferences {
             preferences: preferences.unwrap_or_default(),
             preferences_path: path_after_redirects_resolved,
             script_name,
+            unsaved: false,
         })
     }
 
@@ -84,8 +88,10 @@ impl UserPreferences {
             mkdir_p(parent)?;
         }
         let _lock = self.lock();
-        if let Ok(content) = fs::read_to_string(&self.preferences_path) {
-            self.preferences = Self::parse(&content)?;
+        if !self.unsaved {
+            if let Ok(content) = fs::read_to_string(&self.preferences_path) {
+                self.preferences = Self::parse(&content)?;
+            }
         }
 
         if let Some(value) = value {
@@ -106,10 +112,10 @@ impl UserPreferences {
             }
         }
 
-        if let Ok(yaml) = serde_yaml::to_string(&self.preferences) {
-            let _ = self.replace_file(&yaml);
-        }
-
+        self.unsaved = match serde_yaml::to_string(&self.preferences) {
+            Ok(yaml) => self.replace_file(&yaml).is_err(),
+            Err(_) => true,
+        };
         Ok(())
     }
 
@@ -151,20 +157,36 @@ impl UserPreferences {
         Some(file)
     }
 
-    /// Writes a sibling file and renames it over the preferences, so that a
-    /// CLI starting meanwhile reads the old file or the new one, never a
-    /// half-written one.
+    /// Writes a file next to the preferences and renames it over them, so that
+    /// a CLI starting meanwhile reads the old file or the new one, never a
+    /// half-written one. The new file takes the old one's permissions. Where
+    /// no file can be created next to them, the preferences are written in
+    /// place.
     fn replace_file(&self, content: &str) -> io::Result<()> {
+        let target = self.target();
         let temporary = self.sibling(&format!("{}.tmp", std::process::id()));
-        fs::write(&temporary, content)?;
-        fs::rename(&temporary, &self.preferences_path).inspect_err(|_| {
+        let replaced = fs::write(&temporary, content)
+            .and_then(|()| match fs::metadata(&target) {
+                Ok(existing) => fs::set_permissions(&temporary, existing.permissions()),
+                Err(_) => Ok(()),
+            })
+            .and_then(|()| fs::rename(&temporary, &target));
+        if replaced.is_err() {
             let _ = fs::remove_file(&temporary);
-        })
+            return fs::write(&target, content);
+        }
+        Ok(())
+    }
+
+    /// The file the preferences are in: the target of a symlink, which a
+    /// rename would replace instead of writing through.
+    fn target(&self) -> PathBuf {
+        fs::canonicalize(&self.preferences_path).unwrap_or_else(|_| self.preferences_path.clone())
     }
 
     /// `<preferences file>.<suffix>`, next to it.
     fn sibling(&self, suffix: &str) -> PathBuf {
-        let mut name = self.preferences_path.as_os_str().to_owned();
+        let mut name = self.target().into_os_string();
         name.push(".");
         name.push(suffix);
         PathBuf::from(name)
@@ -275,6 +297,70 @@ mod tests {
             (Some("111111111111".into()), Some("kept".into()))
         );
         assert_eq!(reloaded("second"), (Some("222222222222".into()), None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_writes_through_a_symlink_and_keeps_the_mode() {
+        use std::os::unix::fs::{symlink, PermissionsExt as _};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("synced.yaml");
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join("cli.yaml");
+        symlink(&file, &link).unwrap();
+
+        UserPreferences::new(link.clone(), "test")
+            .unwrap()
+            .set_pref(KEY, Some("111111111111"))
+            .unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(reloaded(&dir), Some("111111111111".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_where_the_directory_is_read_only_writes_in_place() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, mut preferences) = preferences(Some("111111111111"));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let saved = preferences.set_pref(KEY, Some("222222222222"));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+
+        saved.unwrap();
+        assert_eq!(reloaded(&dir), Some("222222222222".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_is_written_with_the_next_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, mut preferences) = preferences(None);
+        let file = dir.path().join("cli.yaml");
+        let mode = |path: &std::path::Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+        };
+        mode(&file, 0o444);
+        mode(dir.path(), 0o555);
+        preferences.set_pref(KEY, Some("111111111111")).unwrap();
+        mode(dir.path(), 0o755);
+        mode(&file, 0o644);
+        preferences.set_pref("other", Some("kept")).unwrap();
+
+        let reloaded = UserPreferences::new(file, "test").unwrap();
+        assert_eq!(
+            reloaded.get_pref::<String>(KEY),
+            Some("111111111111".into())
+        );
+        assert_eq!(reloaded.get_pref::<String>("other"), Some("kept".into()));
     }
 
     #[test]
