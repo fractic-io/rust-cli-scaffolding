@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
 
-use crate::{kill_open_sockets_on_port, wait_until_socket_open, KillSocketsOptions};
+use crate::{
+    kill_open_sockets_on_port, wait_until_socket_open, KillSocketsOptions, PortStillInUse,
+};
 
 /// How often every connection asks the server for an answer. After three
 /// unanswered requests the connection ends, so that a command whose route
@@ -284,8 +286,10 @@ pub async fn forward_port<'a>(
         )),
     }
 
-    if force_close_existing {
-        kill_open_sockets_on_port(pr, local_port, KillSocketsOptions::default()).await?;
+    if force_close_existing
+        && !kill_open_sockets_on_port(pr, local_port, KillSocketsOptions::default()).await?
+    {
+        return Err(PortStillInUse::new(local_port));
     }
 
     let session = connect(user, hostname, connect_options).await?;
@@ -536,7 +540,7 @@ async fn connect(
         .server_alive_interval(SERVER_ALIVE_INTERVAL);
     let _config = match connect_opt.host_key_alias {
         Some(alias) => {
-            let config = host_key_alias_config(alias)?;
+            let config = host_key_alias_config(hostname, alias)?;
             builder.config_file(config.path());
             Some(config)
         }
@@ -553,17 +557,24 @@ async fn connect(
         .map_err(|e| SshConnectionError::with_debug(&e))
 }
 
-/// An ssh configuration file that sets `HostKeyAlias` and then reads the
-/// files ssh reads without `-F` (`_/fragile/openssh_host_key_alias.md`).
-fn host_key_alias_config(alias: &str) -> Result<NamedTempFile, CliError> {
+/// An ssh configuration file that sets `HostKeyAlias` for `hostname` and then
+/// reads the files ssh reads without `-F`
+/// (`_/fragile/openssh_host_key_alias.md`).
+fn host_key_alias_config(hostname: &str, alias: &str) -> Result<NamedTempFile, CliError> {
     let mut config = NamedTempFile::new().map_err(|e| IOError::with_debug(&e))?;
-    write!(config, "{}", host_key_alias_config_text(alias)).map_err(|e| IOError::with_debug(&e))?;
+    write!(config, "{}", host_key_alias_config_text(hostname, alias))
+        .map_err(|e| IOError::with_debug(&e))?;
     Ok(config)
 }
 
-fn host_key_alias_config_text(alias: &str) -> String {
-    // The first value ssh obtains for an option is the one it uses.
-    format!("HostKeyAlias {alias}\nInclude ~/.ssh/config\nInclude /etc/ssh/ssh_config\n")
+fn host_key_alias_config_text(hostname: &str, alias: &str) -> String {
+    // The first value ssh obtains for an option is the one it uses. A
+    // `ProxyJump` hop is an ssh of its own that reads this file too, so the
+    // alias is set for `hostname` only, and `Match all` ends that block.
+    format!(
+        "Host {hostname}\n  HostKeyAlias {alias}\nMatch all\n\
+         Include ~/.ssh/config\nInclude /etc/ssh/ssh_config\n"
+    )
 }
 
 #[cfg(test)]
@@ -625,12 +636,14 @@ mod tests {
     }
 
     #[test]
-    fn the_alias_config_sets_the_alias_before_the_default_files() {
-        let config = host_key_alias_config_text("au");
+    fn the_alias_config_sets_the_alias_for_the_host_before_the_default_files() {
+        let config = host_key_alias_config_text("10.0.0.7", "au");
 
-        assert!(config.starts_with("HostKeyAlias au\n"));
-        assert!(config.contains("Include ~/.ssh/config\n"));
-        assert!(config.contains("Include /etc/ssh/ssh_config\n"));
+        assert_eq!(
+            config,
+            "Host 10.0.0.7\n  HostKeyAlias au\nMatch all\n\
+             Include ~/.ssh/config\nInclude /etc/ssh/ssh_config\n"
+        );
     }
 
     #[test]

@@ -30,6 +30,11 @@ define_cli_error!(
     { pid: u32, port: u16 }
 );
 define_cli_error!(
+    PortStillInUse,
+    "Port {port} is still held after the processes on it were sent SIGKILL.",
+    { port: u16 }
+);
+define_cli_error!(
     InvalidSocketAddress,
     "Failed to parse socket address: {address}.",
     { address: &str }
