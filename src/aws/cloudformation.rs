@@ -273,11 +273,11 @@ pub async fn deploy_stack_from_dir(
         UpdateMode::Propose => true,
     };
 
-    let packaged =
-        tempdir().map_err(|e| CriticalError::with_debug("failed to get temp dir", &e))?;
     if root_template_declares(&template_dir.join(entrypoint), DEPLOY_BUCKET_PARAMETER)? {
         parameters.insert(DEPLOY_BUCKET_PARAMETER.to_string(), bucket.to_string());
     }
+    let packaged =
+        tempdir().map_err(|e| CriticalError::with_debug("failed to get temp dir", &e))?;
     let root_key = package_templates(template_dir, entrypoint, packaged.path(), &|key| {
         format!("https://s3.amazonaws.com/{bucket}/{TEMPLATE_PREFIX}/{key}")
     })?;
@@ -760,9 +760,9 @@ fn is_no_updates_error(error: &SdkError<UpdateStackError>) -> bool {
     })
 }
 
-/// Whether the template at `path` declares the parameter `name`. The
-/// template may be YAML or JSON, and the YAML parser reads the short form of
-/// an intrinsic function (`!Sub`) as a tag.
+/// Whether the template at `path` declares the parameter `name`. The short
+/// form of an intrinsic function (`!Sub`) parses as a YAML tag, which
+/// `IgnoredAny` accepts.
 fn root_template_declares(path: &Path, name: &str) -> Result<bool, CliError> {
     #[derive(Deserialize)]
     struct Template {
@@ -856,7 +856,8 @@ impl TemplatePackager<'_> {
         Ok(key)
     }
 
-    /// The template that `template` (named `name`) nests as `url`.
+    /// The file that `template` nests as `url`. `name` is the template's
+    /// path in the directory, for the error.
     fn resolve(&self, template: &Path, name: &str, url: &str) -> Result<PathBuf, CliError> {
         let invalid = |reason: &str| NestedTemplateInvalid::new(name, url, reason);
         let nested = template
@@ -943,11 +944,11 @@ mod tests {
             "        Arn: !GetAtt Role.Arn",
         ];
         write(dir.path(), "root.yaml", &root.join("\n"));
-        write(dir.path(), "plain.json", r#"{"Resources": {}}"#);
+        write(dir.path(), "bare.yaml", "Resources: {}\n");
         let root = dir.path().join("root.yaml");
         assert!(root_template_declares(&root, "DeployBucket").unwrap());
         assert!(!root_template_declares(&root, "Missing").unwrap());
-        assert!(!root_template_declares(&dir.path().join("plain.json"), "DeployBucket").unwrap());
+        assert!(!root_template_declares(&dir.path().join("bare.yaml"), "DeployBucket").unwrap());
     }
 
     /// Packages `files` from `root.yaml`; returns each written file by its
