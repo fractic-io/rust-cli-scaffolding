@@ -71,7 +71,7 @@ magick_rust = { git = "https://github.com/nlfiedler/magick-rust", rev = "dfd8df0
 # Feature `networking`.
 hickory-client = { version = "^0.25.2", default-features = false, optional = true }
 netstat2 = { version = "^0.11.0", optional = true }
-nix = { version = "^0.31.3", features = ["user"], optional = true }
+nix = { version = "^0.31.3", features = ["signal", "user"], optional = true }
 openssh = { version = "^0.11.3", optional = true }
 reqwest = { version = "^0.13.4", optional = true }
 

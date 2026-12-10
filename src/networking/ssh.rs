@@ -1,16 +1,20 @@
 use crate::{
     define_cli_error, define_cli_user_error, unattended, AnnotatableResult as _, CliError,
-    CriticalError, ExecuteOptions, Executor, IOMode, InvalidUTF8, Printer,
+    CriticalError, ExecuteOptions, Executor, IOError, IOMode, InvalidUTF8, Printer,
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveTime};
 use nix::unistd;
 use openssh::{ForwardType, KnownHosts, Session, SessionBuilder};
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use tempfile::NamedTempFile;
 
-use crate::{kill_open_sockets_on_port, wait_until_socket_open};
+use crate::{
+    kill_open_sockets_on_port, wait_until_socket_open, KillSocketsOptions, PortStillInUse,
+};
 
 /// How often every connection asks the server for an answer. After three
 /// unanswered requests the connection ends, so that a command whose route
@@ -36,8 +40,8 @@ define_cli_error!(
     "Failed to establish a connection to the SSH server."
 );
 define_cli_error!(
-    SshHostKeyChanged,
-    "SSH host key for '{hostname}' changed in known hosts file '{known_hosts_file}'.",
+    SshHostKeyRefused,
+    "SSH host key for '{hostname}' does not match known hosts file '{known_hosts_file}'.",
     { hostname: &str, known_hosts_file: &str }
 );
 define_cli_error!(
@@ -75,7 +79,43 @@ pub struct SshConnectOptions<'a> {
     pub port: Option<u16>,
     pub identity_file: Option<&'a PathBuf>,
     pub known_hosts_file: Option<&'a PathBuf>,
+    /// The name, without spaces, that the host's key is stored and looked up
+    /// under in the known-hosts file, in place of the host and port: for a
+    /// host whose address changes, or a local port that forwards to different
+    /// hosts over time.
+    pub host_key_alias: Option<&'a str>,
+    pub host_key_check: HostKeyCheck,
     pub connect_timeout: Option<Duration>,
+}
+
+/// Which host keys a connection accepts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum HostKeyCheck {
+    /// The key in the known-hosts file, or any key of a host the file does
+    /// not know yet, which is then added to it.
+    #[default]
+    AcceptNew,
+    /// Only the key in the known-hosts file: for a key the caller pins by
+    /// writing the file itself.
+    Strict,
+}
+
+impl HostKeyCheck {
+    fn ssh_option(self) -> &'static str {
+        match self {
+            HostKeyCheck::AcceptNew => "StrictHostKeyChecking=accept-new",
+            HostKeyCheck::Strict => "StrictHostKeyChecking=yes",
+        }
+    }
+}
+
+impl From<HostKeyCheck> for KnownHosts {
+    fn from(check: HostKeyCheck) -> KnownHosts {
+        match check {
+            HostKeyCheck::AcceptNew => KnownHosts::Add,
+            HostKeyCheck::Strict => KnownHosts::Strict,
+        }
+    }
 }
 
 impl<'a> SshConnectOptions<'a> {
@@ -100,23 +140,25 @@ impl<'a> SshConnectOptions<'a> {
     }
 
     /// These options as `-o` arguments, which `ssh`, `scp` and `sshfs` all
-    /// accept, with what every connection of this module uses: unknown host
-    /// keys added and changed ones refused, and the keepalive. A given key is
-    /// the only one offered; without one, the agent's keys are offered too.
-    /// For a command the caller runs itself, such as `ssh -N -L` or the `-e`
-    /// of sshuttle.
+    /// accept, with what every connection of this module uses: a changed host
+    /// key refused, and the keepalive. A given key is the only one offered;
+    /// without one, the agent's keys are offered too. For a command the caller
+    /// runs itself, such as `ssh -N -L` or the `-e` of sshuttle.
     pub fn ssh_options(&self) -> Vec<String> {
         let mut options = vec![
             format!("Port={}", self.port_or_default()),
             format!("IdentityFile={}", self.identity_file_or_default()),
             format!("UserKnownHostsFile={}", self.known_hosts_file_or_default()),
-            "StrictHostKeyChecking=accept-new".to_string(),
+            self.host_key_check.ssh_option().to_string(),
             format!(
                 "ConnectTimeout={}",
                 self.connect_timeout_or_default().as_secs()
             ),
             format!("ServerAliveInterval={}", SERVER_ALIVE_INTERVAL.as_secs()),
         ];
+        if let Some(alias) = self.host_key_alias {
+            options.push(format!("HostKeyAlias={alias}"));
+        }
         if self.identity_file.is_some() {
             options.push("IdentitiesOnly=yes".to_string());
         }
@@ -171,8 +213,8 @@ pub async fn wait_until_ssh_available<'a>(
                     status_bar.important("Connected.");
                     return Ok(ip);
                 }
-                Err(e) if is_host_key_changed(&e) => {
-                    return Err(SshHostKeyChanged::with_debug(
+                Err(e) if is_host_key_refused(&e) => {
+                    return Err(SshHostKeyRefused::with_debug(
                         hostname,
                         &known_hosts_file,
                         &e,
@@ -193,16 +235,20 @@ pub async fn wait_until_ssh_available<'a>(
     .await
 }
 
-fn is_host_key_changed(error: &CliError) -> bool {
+/// Whether ssh refused the host's key: a changed key, or under
+/// `HostKeyCheck::Strict` one the known-hosts file does not hold. Waiting
+/// does not change either.
+fn is_host_key_refused(error: &CliError) -> bool {
     error
         .debug()
-        .map(|debug| stderr_indicates_host_key_changed(debug))
+        .map(|debug| stderr_indicates_host_key_refused(debug))
         .unwrap_or(false)
 }
 
-fn stderr_indicates_host_key_changed(stderr: &str) -> bool {
+fn stderr_indicates_host_key_refused(stderr: &str) -> bool {
     let stderr = stderr.to_lowercase();
-    stderr.contains("remote host identification has changed")
+    stderr.contains("host key verification failed")
+        || stderr.contains("remote host identification has changed")
         || stderr.contains("host key for")
             && stderr.contains("has changed")
             && stderr.contains("strict checking")
@@ -236,8 +282,10 @@ pub async fn forward_port<'a>(
         )),
     }
 
-    if force_close_existing {
-        kill_open_sockets_on_port(pr, local_port)?;
+    if force_close_existing
+        && !kill_open_sockets_on_port(pr, local_port, KillSocketsOptions::default()).await?
+    {
+        return Err(PortStillInUse::new(local_port));
     }
 
     let session = connect(user, hostname, connect_options).await?;
@@ -479,12 +527,22 @@ async fn connect(
     connect_options: Option<SshConnectOptions<'_>>,
 ) -> Result<Session, CliError> {
     let connect_opt = connect_options.unwrap_or_default();
-    SessionBuilder::default()
-        .known_hosts_check(KnownHosts::Add)
+    let mut builder = SessionBuilder::default();
+    builder
+        .known_hosts_check(connect_opt.host_key_check.into())
         .keyfile(connect_opt.identity_file_or_default())
         .user_known_hosts_file(connect_opt.known_hosts_file_or_default())
         .connect_timeout(connect_opt.connect_timeout_or_default())
-        .server_alive_interval(SERVER_ALIVE_INTERVAL)
+        .server_alive_interval(SERVER_ALIVE_INTERVAL);
+    let _config = match connect_opt.host_key_alias {
+        Some(alias) => {
+            let config = host_key_alias_config(hostname, alias)?;
+            builder.config_file(config.path());
+            Some(config)
+        }
+        None => None,
+    };
+    builder
         .connect(format!(
             "ssh://{}@{}:{}",
             user,
@@ -495,9 +553,32 @@ async fn connect(
         .map_err(|e| SshConnectionError::with_debug(&e))
 }
 
+/// An ssh configuration file that sets `HostKeyAlias` for `hostname` and then
+/// reads the files ssh reads without `-F`
+/// (`_/fragile/openssh_host_key_alias.md`).
+fn host_key_alias_config(hostname: &str, alias: &str) -> Result<NamedTempFile, CliError> {
+    let mut config = NamedTempFile::new().map_err(|e| IOError::with_debug(&e))?;
+    write!(config, "{}", host_key_alias_config_text(hostname, alias))
+        .map_err(|e| IOError::with_debug(&e))?;
+    Ok(config)
+}
+
+fn host_key_alias_config_text(hostname: &str, alias: &str) -> String {
+    // The first value ssh obtains for an option is the one it uses. A
+    // `ProxyJump` hop is an ssh of its own that reads this file too, so the
+    // alias is set for `hostname` only, and `Match all` ends that block.
+    format!(
+        "Host {hostname}\n  HostKeyAlias {alias}\nMatch all\n\
+         Include ~/.ssh/config\nInclude /etc/ssh/ssh_config\n"
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{stderr_indicates_host_key_changed, SshConnectOptions};
+    use super::{
+        host_key_alias_config_text, stderr_indicates_host_key_refused, HostKeyCheck,
+        SshConnectOptions,
+    };
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -509,6 +590,8 @@ mod tests {
             port: Some(2282),
             identity_file: Some(&key),
             known_hosts_file: Some(&known_hosts),
+            host_key_alias: None,
+            host_key_check: HostKeyCheck::AcceptNew,
             connect_timeout: Some(Duration::from_secs(2)),
         }
         .ssh_options();
@@ -535,6 +618,31 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_alias_is_checked_strictly() {
+        let options = SshConnectOptions {
+            host_key_alias: Some("router"),
+            host_key_check: HostKeyCheck::Strict,
+            ..Default::default()
+        }
+        .ssh_options();
+
+        assert!(options.contains(&"HostKeyAlias=router".to_string()));
+        assert!(options.contains(&"StrictHostKeyChecking=yes".to_string()));
+        assert!(!options.contains(&"StrictHostKeyChecking=accept-new".to_string()));
+    }
+
+    #[test]
+    fn the_alias_config_sets_the_alias_for_the_host_before_the_default_files() {
+        let config = host_key_alias_config_text("10.0.0.7", "au");
+
+        assert_eq!(
+            config,
+            "Host 10.0.0.7\n  HostKeyAlias au\nMatch all\n\
+             Include ~/.ssh/config\nInclude /etc/ssh/ssh_config\n"
+        );
+    }
+
+    #[test]
     fn ssh_options_without_a_key_leave_the_agents_keys_on_offer() {
         let options = SshConnectOptions::default().ssh_options();
 
@@ -552,15 +660,23 @@ Host key for [localhost]:45678 has changed and you have requested strict checkin
 Host key verification failed.
 "#;
 
-        assert!(stderr_indicates_host_key_changed(stderr));
+        assert!(stderr_indicates_host_key_refused(stderr));
+    }
+
+    #[test]
+    fn an_unknown_key_under_strict_checking_is_terminal() {
+        let stderr = "No ED25519 host key is known for router and you have requested \
+                      strict checking.\nHost key verification failed.\n";
+
+        assert!(stderr_indicates_host_key_refused(stderr));
     }
 
     #[test]
     fn ordinary_connection_failures_are_not_host_key_changes() {
-        assert!(!stderr_indicates_host_key_changed(
+        assert!(!stderr_indicates_host_key_refused(
             "ssh: connect to host localhost port 45678: Connection refused"
         ));
-        assert!(!stderr_indicates_host_key_changed(
+        assert!(!stderr_indicates_host_key_refused(
             "localhost: Permission denied (publickey)."
         ));
     }
