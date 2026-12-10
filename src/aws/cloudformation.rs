@@ -1,14 +1,15 @@
 use std::{
     collections::{HashMap, HashSet},
+    fs,
     future::Future,
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     time::Duration,
 };
 
 use crate::{
     define_cli_error, define_cli_user_error, s3_create_bucket_if_not_exists, s3_upload_dir,
-    unattended, user_input::exclusive_flag, CliError, NotifyKind, Printer,
+    unattended, user_input::exclusive_flag, CliError, CriticalError, IOError, NotifyKind, Printer,
 };
 use aws_sdk_cloudformation::{
     client::Waiters,
@@ -23,8 +24,10 @@ use aws_sdk_cloudformation::{
 };
 use aws_smithy_runtime_api::client::waiters::{error::WaiterError, FinalPoll};
 use clap::Args;
+use serde::{de::IgnoredAny, Deserialize};
+use tempfile::tempdir;
 
-use super::shared_config::aws_config_from_profile;
+use super::{helpers::ContentDigest, shared_config::aws_config_from_profile};
 
 // Definitions.
 // ----------------------------------------------------------------------------
@@ -44,6 +47,16 @@ define_cli_error!(
     CloudFormationDeploymentFailed,
     "Failed to deploy CloudFormation stack '{stack_name}'.",
     { stack_name: &str }
+);
+define_cli_error!(
+    TemplateUnreadable,
+    "Failed to read the template '{path}'.",
+    { path: &str }
+);
+define_cli_user_error!(
+    NestedTemplateInvalid,
+    "The template '{template}' cannot nest '{url}': {reason}.",
+    { template: &str, url: &str, reason: &str }
 );
 define_cli_user_error!(
     ChangeSetNotExecutable,
@@ -66,8 +79,12 @@ const DEPLOY_WAIT_TIMEOUT: Duration = Duration::from_secs(30 * 60); // 30 minute
 /// How often a change set is looked at while it waits to be executed.
 const CHANGE_SET_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Key prefix of the uploaded templates, named in `StackDeployment::bucket`.
+/// Key prefix of the uploaded templates.
 const TEMPLATE_PREFIX: &str = "config";
+
+/// The root template parameter that receives the bucket's name, named in
+/// `StackDeployment::bucket`.
+const DEPLOY_BUCKET_PARAMETER: &str = "DeployBucket";
 
 /// A CloudFormation stack deployed from a local directory of templates.
 pub struct StackDeployment<'a> {
@@ -76,11 +93,19 @@ pub struct StackDeployment<'a> {
     /// Region of the stack and of `bucket`.
     pub region: &'a str,
     /// Bucket the templates are uploaded to, created if it does not exist.
-    /// The root template receives its name as the `DeployBucket` parameter
-    /// and nests the other templates from
-    /// `https://s3.amazonaws.com/${DeployBucket}/config/<file>`.
+    /// A root template that declares a `DeployBucket` parameter receives its
+    /// name there.
     pub bucket: &'a str,
-    /// Directory of templates, uploaded as a whole.
+    /// Directory of YAML templates. A template nests another (a stack or a
+    /// stack set) by giving the other's path, relative to itself, on the
+    /// `TemplateURL` line: `TemplateURL: ecs/tasks.yaml`.
+    ///
+    /// The root template and the templates it nests are each uploaded under
+    /// a key taken from their content, and each such path is replaced with
+    /// the URL of the nested template's upload. A template's URL therefore
+    /// changes exactly when it or a template it nests changes. A stack set
+    /// needs that: it reads its template again only when one of its own
+    /// properties changes.
     pub template_dir: &'a Path,
     /// Path of the root template inside `template_dir`.
     pub entrypoint: &'a str,
@@ -248,15 +273,30 @@ pub async fn deploy_stack_from_dir(
         UpdateMode::Propose => true,
     };
 
+    if root_template_declares(&template_dir.join(entrypoint), DEPLOY_BUCKET_PARAMETER)? {
+        parameters.insert(DEPLOY_BUCKET_PARAMETER.to_string(), bucket.to_string());
+    }
+    let packaged =
+        tempdir().map_err(|e| CriticalError::with_debug("failed to get temp dir", &e))?;
+    let root_key = package_templates(template_dir, entrypoint, packaged.path(), &|key| {
+        format!("https://s3.amazonaws.com/{bucket}/{TEMPLATE_PREFIX}/{key}")
+    })?;
     s3_create_bucket_if_not_exists(pr, profile, region, bucket).await?;
-    s3_upload_dir(pr, profile, region, bucket, TEMPLATE_PREFIX, template_dir).await?;
-    parameters.insert("DeployBucket".to_string(), bucket.to_string());
+    s3_upload_dir(
+        pr,
+        profile,
+        region,
+        bucket,
+        TEMPLATE_PREFIX,
+        packaged.path(),
+    )
+    .await?;
 
     let stack = PreparedDeployment {
         client: &client,
         stack_name,
         template_url: format!(
-            "https://{bucket}.s3.{region}.amazonaws.com/{TEMPLATE_PREFIX}/{entrypoint}"
+            "https://{bucket}.s3.{region}.amazonaws.com/{TEMPLATE_PREFIX}/{root_key}"
         ),
         parameters: parameters
             .into_iter()
@@ -720,6 +760,134 @@ fn is_no_updates_error(error: &SdkError<UpdateStackError>) -> bool {
     })
 }
 
+/// Whether the template at `path` declares the parameter `name`. The short
+/// form of an intrinsic function (`!Sub`) parses as a YAML tag, which
+/// `IgnoredAny` accepts.
+fn root_template_declares(path: &Path, name: &str) -> Result<bool, CliError> {
+    #[derive(Deserialize)]
+    struct Template {
+        #[serde(rename = "Parameters", default)]
+        parameters: HashMap<String, IgnoredAny>,
+    }
+
+    let shown = path.display().to_string();
+    let content =
+        fs::read_to_string(path).map_err(|e| TemplateUnreadable::with_debug(&shown, &e))?;
+    let template: Template =
+        serde_yaml::from_str(&content).map_err(|e| TemplateUnreadable::with_debug(&shown, &e))?;
+    Ok(template.parameters.contains_key(name))
+}
+
+// Internal: Packaging.
+// ----------------------------------------------------------------------------
+
+/// Writes the template at `entrypoint` in `dir` and every template it nests,
+/// directly or through others, to `out`, each at `<digest>/<path>`. In each,
+/// the path on a `TemplateURL` line is replaced with `url_of` the nested
+/// template's key, before the digest of the template is taken. Returns the
+/// key of the root template.
+fn package_templates(
+    dir: &Path,
+    entrypoint: &str,
+    out: &Path,
+    url_of: &dyn Fn(&str) -> String,
+) -> Result<String, CliError> {
+    let dir = dir.canonicalize().map_err(|e| IOError::with_debug(&e))?;
+    let mut packager = TemplatePackager {
+        dir: &dir,
+        out,
+        url_of,
+        keys: HashMap::new(),
+        nesting: Vec::new(),
+    };
+    packager.package(&dir.join(entrypoint))
+}
+
+struct TemplatePackager<'a> {
+    /// The template directory, canonical, as are the paths below.
+    dir: &'a Path,
+    out: &'a Path,
+    url_of: &'a dyn Fn(&str) -> String,
+    /// The key of each template packaged so far.
+    keys: HashMap<PathBuf, String>,
+    /// The templates being packaged, each nesting the next.
+    nesting: Vec<PathBuf>,
+}
+
+impl TemplatePackager<'_> {
+    /// Packages the template at `path` and those it nests; returns its key.
+    fn package(&mut self, path: &Path) -> Result<String, CliError> {
+        if let Some(key) = self.keys.get(path) {
+            return Ok(key.clone());
+        }
+        let name = path
+            .strip_prefix(self.dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned();
+        let text =
+            fs::read_to_string(path).map_err(|e| TemplateUnreadable::with_debug(&name, &e))?;
+        self.nesting.push(path.to_path_buf());
+        let mut packaged = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            let Some((indent, url)) = template_url(line) else {
+                packaged.push_str(line);
+                continue;
+            };
+            let nested = self.resolve(path, &name, url)?;
+            let key = self.package(&nested)?;
+            let ending = &line[line.trim_end_matches(['\r', '\n']).len()..];
+            packaged.push_str(&format!(
+                "{indent}TemplateURL: {}{ending}",
+                (self.url_of)(&key)
+            ));
+        }
+        self.nesting.pop();
+
+        let mut digest = ContentDigest::new();
+        digest.add(packaged.as_bytes());
+        let key = format!("{}/{name}", digest.finish());
+        let target = self.out.join(&key);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| IOError::with_debug(&e))?;
+        }
+        fs::write(&target, packaged).map_err(|e| IOError::with_debug(&e))?;
+        self.keys.insert(path.to_path_buf(), key.clone());
+        Ok(key)
+    }
+
+    /// The file that `template` nests as `url`. `name` is the template's
+    /// path in the directory, for the error.
+    fn resolve(&self, template: &Path, name: &str, url: &str) -> Result<PathBuf, CliError> {
+        let invalid = |reason: &str| NestedTemplateInvalid::new(name, url, reason);
+        let nested = template
+            .parent()
+            .unwrap_or(self.dir)
+            .join(url)
+            .canonicalize()
+            .ok()
+            .filter(|nested| nested.starts_with(self.dir) && nested.is_file())
+            .ok_or_else(|| invalid("it is not a file in the template directory"))?;
+        if self.nesting.contains(&nested) {
+            return Err(invalid("it nests this template in turn"));
+        }
+        Ok(nested)
+    }
+}
+
+/// The indentation and the value of a line `TemplateURL: <value>`, the value
+/// without its quotes or a trailing comment.
+fn template_url(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim_start();
+    let indent = &line[..line.len() - rest.len()];
+    let value = rest.strip_prefix("TemplateURL:")?;
+    let value = value.split(" #").next().unwrap_or_default().trim();
+    let unquoted = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote));
+    Some((indent, unquoted.unwrap_or(value)))
+}
+
 // Tests.
 // ----------------------------------------------------------------------------
 
@@ -749,6 +917,133 @@ mod tests {
             UpdateMode::Propose => "propose".to_string(),
             UpdateMode::Execute(name) => format!("execute {name}"),
         })
+    }
+
+    fn write(dir: &Path, name: &str, content: &str) {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn a_root_template_is_read_for_its_parameters_despite_short_form_functions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = [
+            "AWSTemplateFormatVersion: '2010-09-09'",
+            "Parameters:",
+            "  DeployBucket:",
+            "    Type: String",
+            "Conditions:",
+            "  HasBucket: !Not [!Equals [!Ref DeployBucket, \"\"]]",
+            "Resources:",
+            "  Child:",
+            "    Type: AWS::CloudFormation::Stack",
+            "    Properties:",
+            "      TemplateURL: a.yaml",
+            "      Parameters:",
+            "        Arn: !GetAtt Role.Arn",
+        ];
+        write(dir.path(), "root.yaml", &root.join("\n"));
+        write(dir.path(), "bare.yaml", "Resources: {}\n");
+        let root = dir.path().join("root.yaml");
+        assert!(root_template_declares(&root, "DeployBucket").unwrap());
+        assert!(!root_template_declares(&root, "Missing").unwrap());
+        assert!(!root_template_declares(&dir.path().join("bare.yaml"), "DeployBucket").unwrap());
+    }
+
+    /// Packages `files` from `root.yaml`; returns each written file by its
+    /// path, with its digest and its content.
+    fn package(files: &[(&str, &str)]) -> Result<HashMap<String, (String, String)>, CliError> {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        for (name, content) in files {
+            write(dir.path(), name, content);
+        }
+        let root_key = package_templates(dir.path(), "root.yaml", out.path(), &|key| {
+            format!("https://bucket/{key}")
+        })?;
+        let mut written = HashMap::new();
+        for entry in walkdir::WalkDir::new(out.path()) {
+            let entry = entry.unwrap();
+            if entry.file_type().is_file() {
+                let key = entry.path().strip_prefix(out.path()).unwrap();
+                let key = key.to_string_lossy().into_owned();
+                let (digest, name) = key.split_once('/').unwrap();
+                let content = fs::read_to_string(entry.path()).unwrap();
+                written.insert(name.to_string(), (digest.to_string(), content));
+            }
+        }
+        assert_eq!(root_key, format!("{}/root.yaml", written["root.yaml"].0));
+        Ok(written)
+    }
+
+    #[test]
+    fn nested_templates_are_uploaded_under_their_digest_and_linked_by_url() {
+        let root = "Resources:\n  Ecs:\n    Properties:\n      TemplateURL: \"ecs/root.yaml\" # ECS\n  Logs:\n    Properties:\n      TemplateURL: logs.yaml\n";
+        let ecs = "Resources:\n  Tasks:\n    Properties:\n      TemplateURL: tasks.yaml\r\n";
+        let files = |tasks| {
+            package(&[
+                ("root.yaml", root),
+                ("ecs/root.yaml", ecs),
+                ("ecs/tasks.yaml", tasks),
+                ("logs.yaml", "Resources: {}\n"),
+                ("unused.yaml", "Resources: {}\n"),
+            ])
+            .unwrap()
+        };
+        let before = files("Resources: {}\n");
+        let mut names: Vec<_> = before.keys().cloned().collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["ecs/root.yaml", "ecs/tasks.yaml", "logs.yaml", "root.yaml"]
+        );
+        let tasks = &before["ecs/tasks.yaml"].0;
+        assert_eq!(
+            before["ecs/root.yaml"].1,
+            format!("Resources:\n  Tasks:\n    Properties:\n      TemplateURL: https://bucket/{tasks}/ecs/tasks.yaml\r\n")
+        );
+        assert!(before["root.yaml"].1.contains(&format!(
+            "      TemplateURL: https://bucket/{}/ecs/root.yaml\n",
+            before["ecs/root.yaml"].0
+        )));
+
+        // A change to a nested template changes the keys of the templates
+        // above it, and of no other.
+        let after = files("Resources: {Topic: {}}\n");
+        for (name, changed) in [
+            ("ecs/tasks.yaml", true),
+            ("ecs/root.yaml", true),
+            ("root.yaml", true),
+            ("logs.yaml", false),
+        ] {
+            assert_eq!(before[name].0 != after[name].0, changed, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_template_url_that_is_not_a_path_in_the_directory_is_refused() {
+        let nesting = |url: &str| {
+            package(&[
+                ("root.yaml", &format!("      TemplateURL: {url}\n")),
+                ("a.yaml", "      TemplateURL: root.yaml\n"),
+            ])
+            .unwrap_err()
+        };
+        for (url, reason) in [
+            ("", "not a file"),
+            ("missing.yaml", "not a file"),
+            ("../root.yaml", "not a file"),
+            ("a.yaml", "nests this template in turn"),
+        ] {
+            let error = nesting(url);
+            assert_eq!(error.kind(), crate::CliErrorKind::User, "{url}");
+            assert!(
+                error.message().contains(reason),
+                "{url}: {}",
+                error.message()
+            );
+        }
     }
 
     #[test]

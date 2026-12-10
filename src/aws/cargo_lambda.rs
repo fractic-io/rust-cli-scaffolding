@@ -1,11 +1,13 @@
 use std::{fs::File, io::Read as _, path::Path};
 
-use sha2::{Digest as _, Sha256};
 use tempfile::tempdir;
 use walkdir::WalkDir;
 use zip::ZipArchive;
 
-use super::lambda_build::{lambda_build_env, LAMBDA_AARCH64_TARGET};
+use super::{
+    helpers::ContentDigest,
+    lambda_build::{lambda_build_env, LAMBDA_AARCH64_TARGET},
+};
 use crate::{
     define_cli_error, s3_upload_dir, CliError, CriticalError, ExecuteOptions, Executor, IOError,
     IOMode, Printer,
@@ -88,7 +90,7 @@ fn zipped_files_digest(dir: &Path) -> Result<String, CliError> {
         }
     }
     zips.sort();
-    let mut hasher = Sha256::new();
+    let mut digest = ContentDigest::new();
     for zip in zips {
         let name = zip.strip_prefix(dir).unwrap_or(&zip).to_string_lossy();
         let mut archive = File::open(&zip)
@@ -104,12 +106,11 @@ fn zipped_files_digest(dir: &Path) -> Result<String, CliError> {
             file.read_to_end(&mut bytes)
                 .map_err(|e| LambdaZipUnreadable::with_debug(&name, &e))?;
             for part in [name.as_bytes(), file.name_raw(), &bytes] {
-                hasher.update((part.len() as u64).to_le_bytes());
-                hasher.update(part);
+                digest.add(part);
             }
         }
     }
-    Ok(hex::encode(&hasher.finalize()[..8]))
+    Ok(digest.finish())
 }
 
 // Tests.

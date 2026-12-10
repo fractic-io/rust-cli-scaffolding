@@ -16,7 +16,8 @@ One crate. `src/lib.rs` re-exports the core modules (`cli_error`,
 module's dependencies are optional and enabled by its feature in `Cargo.toml`.
 `src/aws/` has one file per AWS service, each behind its own `aws-<service>`
 feature (`src/aws/mod.rs`), so that a consumer compiles only the SDK crates
-of the services it calls; `aws` is all of them.
+of the services it calls; `aws` is all of them. What several service files
+share goes in `src/aws/+.rs`, the module's helpers file.
 
 - Test with `--all-features`, and `cargo check --features <f>` for each
   feature alone when a dependency moves. `image` needs ImageMagick 7

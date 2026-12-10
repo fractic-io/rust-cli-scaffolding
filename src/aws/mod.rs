@@ -13,6 +13,9 @@ mod cognito;
 mod ecr;
 #[cfg(feature = "aws-ecs")]
 mod ecs;
+#[cfg(any(feature = "aws-cloudformation", feature = "aws-lambda"))]
+#[path = "+.rs"]
+mod helpers;
 #[cfg(feature = "aws-iam")]
 mod iam;
 mod identity;
