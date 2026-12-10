@@ -56,6 +56,9 @@ pub enum BuildType {
 pub struct BuildOptions<'a> {
     pub flavor: Option<&'a str>,
     pub xcode_signing_override: Option<XcodeSigningOverride<'a>>,
+    /// Compile-time constants, each passed as `--dart-define=<name>=<value>`
+    /// and read in Dart with `String.fromEnvironment(<name>)`.
+    pub dart_defines: &'a [(&'a str, &'a str)],
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +88,11 @@ pub fn flutter_build(
     };
     let export_options_dest = dir.join("ios").join("ExportOptions.plist");
     let export_options_dest_str = export_options_dest.to_string_lossy().to_string();
+    let dart_define_args = options
+        .dart_defines
+        .iter()
+        .map(|(name, value)| format!("--dart-define={name}={value}"))
+        .collect::<Vec<_>>();
 
     // Prepare flutter build arguments.
     // ==
@@ -142,6 +150,7 @@ pub fn flutter_build(
     if let Some(flavor) = options.flavor {
         args.extend(["--flavor", flavor]);
     }
+    args.extend(dart_define_args.iter().map(String::as_str));
     if os == BuildFor::Android || os == BuildFor::AndroidPublish {
         // Flutter still temporarily supports Android x86 builds, but this is
         // not necessary except for very rare cases, so build for arm only:
