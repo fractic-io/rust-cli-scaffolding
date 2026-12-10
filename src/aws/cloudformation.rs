@@ -100,12 +100,12 @@ pub struct StackDeployment<'a> {
     pub bucket: &'a str,
     /// Directory of templates, uploaded as a whole.
     ///
-    /// A root template that declares a `TemplatesDigest` parameter receives
-    /// a digest of the directory's files in it, which changes when any of
-    /// them changes and only then. A stack set reads the template behind its
-    /// URL only when one of its own properties changes, so a template that
-    /// passes the digest to each stack set as a parameter updates the stack
-    /// sets' instances whenever a template changes.
+    /// When the root template declares a `TemplatesDigest` parameter, it
+    /// receives a digest of the directory's files, which changes exactly when
+    /// one of them does. A stack set reads its template again only when one
+    /// of its own properties changes, so a root template that passes the
+    /// digest to each stack set as a parameter updates the stack sets'
+    /// instances whenever a template changes.
     pub template_dir: &'a Path,
     /// Path of the root template inside `template_dir`.
     pub entrypoint: &'a str,
@@ -760,8 +760,8 @@ fn is_no_updates_error(error: &SdkError<UpdateStackError>) -> bool {
 }
 
 /// Whether the template at `path` declares the parameter `name`. The
-/// template is YAML or JSON; the short form of an intrinsic function (`!Sub`)
-/// is read as a tag.
+/// template may be YAML or JSON, and the YAML parser reads the short form of
+/// an intrinsic function (`!Sub`) as a tag.
 fn root_template_declares(path: &Path, name: &str) -> Result<bool, CliError> {
     #[derive(Deserialize)]
     struct Template {
