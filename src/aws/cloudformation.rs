@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    fs,
     future::Future,
     path::Path,
     pin::Pin,
@@ -8,7 +9,7 @@ use std::{
 
 use crate::{
     define_cli_error, define_cli_user_error, s3_create_bucket_if_not_exists, s3_upload_dir,
-    unattended, CliError, NotifyKind, Printer,
+    unattended, CliError, IOError, NotifyKind, Printer,
 };
 use aws_sdk_cloudformation::{
     client::Waiters,
@@ -23,8 +24,12 @@ use aws_sdk_cloudformation::{
 };
 use aws_smithy_runtime_api::client::waiters::{error::WaiterError, FinalPoll};
 use clap::Args;
+use serde::{de::IgnoredAny, Deserialize};
 
-use super::shared_config::aws_config_from_profile;
+use super::{
+    digest::{sorted_files, ContentDigest},
+    shared_config::aws_config_from_profile,
+};
 
 // Definitions.
 // ----------------------------------------------------------------------------
@@ -44,6 +49,11 @@ define_cli_error!(
     CloudFormationDeploymentFailed,
     "Failed to deploy CloudFormation stack '{stack_name}'.",
     { stack_name: &str }
+);
+define_cli_error!(
+    RootTemplateUnreadable,
+    "Failed to read the parameters of the root template '{path}'.",
+    { path: &str }
 );
 define_cli_user_error!(
     BothUpdateFlags,
@@ -73,6 +83,10 @@ const CHANGE_SET_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// Key prefix of the uploaded templates, named in `StackDeployment::bucket`.
 const TEMPLATE_PREFIX: &str = "config";
 
+/// The root template parameter that receives the digest of the templates,
+/// named in `StackDeployment::template_dir`.
+const TEMPLATES_DIGEST_PARAMETER: &str = "TemplatesDigest";
+
 /// A CloudFormation stack deployed from a local directory of templates.
 pub struct StackDeployment<'a> {
     /// The stack, created by its first deployment.
@@ -85,10 +99,18 @@ pub struct StackDeployment<'a> {
     /// `https://s3.amazonaws.com/${DeployBucket}/config/<file>`.
     pub bucket: &'a str,
     /// Directory of templates, uploaded as a whole.
+    ///
+    /// A root template that declares a `TemplatesDigest` parameter receives
+    /// a digest of the directory's files in it, which changes when any of
+    /// them changes and only then. A stack set reads the template behind its
+    /// URL only when one of its own properties changes, so a template that
+    /// passes the digest to each stack set as a parameter updates the stack
+    /// sets' instances whenever a template changes.
     pub template_dir: &'a Path,
     /// Path of the root template inside `template_dir`.
     pub entrypoint: &'a str,
-    /// Parameters of the root template, other than `DeployBucket`.
+    /// Parameters of the root template, other than `DeployBucket` and
+    /// `TemplatesDigest`.
     pub parameters: HashMap<String, String>,
     /// How an existing stack is updated.
     pub update: &'a StackUpdateArgs,
@@ -253,6 +275,12 @@ pub async fn deploy_stack_from_dir(
     s3_create_bucket_if_not_exists(pr, profile, region, bucket).await?;
     s3_upload_dir(pr, profile, region, bucket, TEMPLATE_PREFIX, template_dir).await?;
     parameters.insert("DeployBucket".to_string(), bucket.to_string());
+    if root_template_declares(&template_dir.join(entrypoint), TEMPLATES_DIGEST_PARAMETER)? {
+        parameters.insert(
+            TEMPLATES_DIGEST_PARAMETER.to_string(),
+            templates_digest(template_dir)?,
+        );
+    }
 
     let stack = PreparedDeployment {
         client: &client,
@@ -731,6 +759,35 @@ fn is_no_updates_error(error: &SdkError<UpdateStackError>) -> bool {
     })
 }
 
+/// Whether the template at `path` declares the parameter `name`. The
+/// template is YAML or JSON; the short form of an intrinsic function (`!Sub`)
+/// is read as a tag.
+fn root_template_declares(path: &Path, name: &str) -> Result<bool, CliError> {
+    #[derive(Deserialize)]
+    struct Template {
+        #[serde(rename = "Parameters", default)]
+        parameters: HashMap<String, IgnoredAny>,
+    }
+
+    let shown = path.display().to_string();
+    let content =
+        fs::read_to_string(path).map_err(|e| RootTemplateUnreadable::with_debug(&shown, &e))?;
+    let template: Template = serde_yaml::from_str(&content)
+        .map_err(|e| RootTemplateUnreadable::with_debug(&shown, &e))?;
+    Ok(template.parameters.contains_key(name))
+}
+
+/// A short digest of the files under `dir`, with their paths.
+fn templates_digest(dir: &Path) -> Result<String, CliError> {
+    let mut digest = ContentDigest::new();
+    for (name, path) in sorted_files(dir)? {
+        let content = fs::read(&path).map_err(|e| IOError::with_debug(&e))?;
+        digest.add(name.as_bytes());
+        digest.add(&content);
+    }
+    Ok(digest.finish())
+}
+
 // Tests.
 // ----------------------------------------------------------------------------
 
@@ -760,6 +817,61 @@ mod tests {
             UpdateMode::Propose => "propose".to_string(),
             UpdateMode::Execute(name) => format!("execute {name}"),
         })
+    }
+
+    fn write(dir: &Path, name: &str, content: &str) {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn a_root_template_is_read_for_its_parameters_despite_short_form_functions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = [
+            "AWSTemplateFormatVersion: '2010-09-09'",
+            "Parameters:",
+            "  DeployBucket:",
+            "    Type: String",
+            "  TemplatesDigest:",
+            "    Type: String",
+            "Conditions:",
+            "  HasBucket: !Not [!Equals [!Ref DeployBucket, \"\"]]",
+            "Resources:",
+            "  Child:",
+            "    Type: AWS::CloudFormation::Stack",
+            "    Properties:",
+            "      TemplateURL: !Sub \"https://s3.amazonaws.com/${DeployBucket}/config/a.yaml\"",
+            "      Parameters:",
+            "        Arn: !GetAtt Role.Arn",
+        ];
+        write(dir.path(), "root.yaml", &root.join("\n"));
+        write(dir.path(), "plain.json", r#"{"Resources": {}}"#);
+        let root = dir.path().join("root.yaml");
+        assert!(root_template_declares(&root, "TemplatesDigest").unwrap());
+        assert!(!root_template_declares(&root, "Missing").unwrap());
+        assert!(
+            !root_template_declares(&dir.path().join("plain.json"), "TemplatesDigest").unwrap()
+        );
+    }
+
+    #[test]
+    fn the_templates_digest_follows_the_files_and_their_paths() {
+        let digest = |files: &[(&str, &str)]| {
+            let dir = tempfile::tempdir().unwrap();
+            for (name, content) in files {
+                write(dir.path(), name, content);
+            }
+            templates_digest(dir.path()).unwrap()
+        };
+        let before = digest(&[("root.yaml", "a"), ("ecs/ssm.yaml", "b")]);
+        assert_eq!(before, digest(&[("ecs/ssm.yaml", "b"), ("root.yaml", "a")]));
+        assert_ne!(before, digest(&[("root.yaml", "a"), ("ecs/ssm.yaml", "c")]));
+        assert_ne!(
+            before,
+            digest(&[("root.yaml", "a"), ("ecs/tasks.yaml", "b")])
+        );
+        assert_ne!(before, digest(&[("root.yaml", "a")]));
     }
 
     #[test]

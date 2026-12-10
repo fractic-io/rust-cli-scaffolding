@@ -1,14 +1,15 @@
 use std::{fs::File, io::Read as _, path::Path};
 
-use sha2::{Digest as _, Sha256};
 use tempfile::tempdir;
-use walkdir::WalkDir;
 use zip::ZipArchive;
 
-use super::lambda_build::{lambda_build_env, LAMBDA_AARCH64_TARGET};
+use super::{
+    digest::{sorted_files, ContentDigest},
+    lambda_build::{lambda_build_env, LAMBDA_AARCH64_TARGET},
+};
 use crate::{
-    define_cli_error, s3_upload_dir, CliError, CriticalError, ExecuteOptions, Executor, IOError,
-    IOMode, Printer,
+    define_cli_error, s3_upload_dir, CliError, CriticalError, ExecuteOptions, Executor, IOMode,
+    Printer,
 };
 
 define_cli_error!(
@@ -80,17 +81,8 @@ pub async fn cargo_lambda_build_to_s3(
 /// binary's modification time, so every rebuild of unchanged code gives a
 /// different zip.
 fn zipped_files_digest(dir: &Path) -> Result<String, CliError> {
-    let mut zips = Vec::new();
-    for entry in WalkDir::new(dir) {
-        let entry = entry.map_err(|e| IOError::with_debug(&e))?;
-        if entry.file_type().is_file() {
-            zips.push(entry.into_path());
-        }
-    }
-    zips.sort();
-    let mut hasher = Sha256::new();
-    for zip in zips {
-        let name = zip.strip_prefix(dir).unwrap_or(&zip).to_string_lossy();
+    let mut digest = ContentDigest::new();
+    for (name, zip) in sorted_files(dir)? {
         let mut archive = File::open(&zip)
             .map_err(|e| LambdaZipUnreadable::with_debug(&name, &e))
             .and_then(|file| {
@@ -104,12 +96,11 @@ fn zipped_files_digest(dir: &Path) -> Result<String, CliError> {
             file.read_to_end(&mut bytes)
                 .map_err(|e| LambdaZipUnreadable::with_debug(&name, &e))?;
             for part in [name.as_bytes(), file.name_raw(), &bytes] {
-                hasher.update((part.len() as u64).to_le_bytes());
-                hasher.update(part);
+                digest.add(part);
             }
         }
     }
-    Ok(hex::encode(&hasher.finalize()[..8]))
+    Ok(digest.finish())
 }
 
 // Tests.
