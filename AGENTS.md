@@ -1,7 +1,7 @@
 # fractic-cli-scaffolding
 
 The toolkit for operator and terminal CLIs: `Tty` (sections, printer,
-executor, user preferences in `~/.fractic_cli.yaml`), `CliError` +
+executor, remembered answers in a preferences file), `CliError` +
 `define_cli_error!`, user input (basic prompts, `Selectable` selectors, vim
 editing), files (AES-GCM encryption, placeholders, tar, temporary dirs),
 `DeploymentEnv` / `DeploymentColor`, `define_parameterized_string!`, and
@@ -9,16 +9,17 @@ feature-gated helpers for AWS (CloudFormation, SAM, cargo-lambda, Cognito,
 S3, Secrets, SSM, Route53, ECS, …), Docker, Flutter / Android, git, images
 and networking (SSH, SCP, DNS, sockets).
 
-One crate. `src/lib.rs` re-exports the core modules (`cli_error`,
-`common_entities`, `config`, `files`, `general`, `processing`, `tty`,
-`user_input`) always, `aws` behind `aws-base`, and `docker`, `flutter`,
-`git`, `image`, `networking` behind the features of the same names. A feature
-module's dependencies are optional and enabled by its feature in `Cargo.toml`.
-`src/aws/` has one file per AWS service, each behind its own `aws-<service>`
-feature (`src/aws/mod.rs`), so that a consumer compiles only the SDK crates
-of the services it calls; `aws` is all of them. What several service files
-share goes in `src/aws/+.rs`, the module's helpers file.
-
+- `src/hdr/mod.rs` is the public interface: it re-exports whole modules, so
+  every `pub` item of those modules is a name a client can import, and
+  `lib.rs` re-exports it at the crate root. A helper that is not for clients
+  is `pub(crate)`. Code can move behind it freely; a name added, renamed or
+  removed there changes the interface.
+- `README.md` is also the crate's rustdoc front page, and its examples run
+  as doctests.
+- Each AWS service has its own `aws-<service>` feature, so that a consumer
+  compiles only the SDK crates of the services it calls. What several
+  service files share goes in `src/aws/+.rs`, the module's helpers file. A
+  feature's dependencies are optional and enabled by it in `Cargo.toml`.
 - Test with `--all-features`, and `cargo check --features <f>` for each
   feature alone when a dependency moves. `image` needs ImageMagick 7
   (MagickWand) and libclang at build time, for `magick_rust`'s bindgen.

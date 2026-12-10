@@ -91,7 +91,7 @@ walkdir = { version = "^2.5.0", optional = true }
 or_fun_call = "warn"
 
 [dev-dependencies]
-tokio = { version = "^1.42.0", features = ["rt", "macros", "test-util"] }
+tokio = { version = "^1.42.0", features = ["rt", "rt-multi-thread", "macros", "test-util"] }
 
 [features]
 default = []
