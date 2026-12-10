@@ -114,10 +114,10 @@ pub async fn rotate_access_key_for_user(
     formatted.map(|_| ())
 }
 
-/// Deletes one of the user's access keys, after the operator confirms it.
-/// `yes` is the answer of the command's `--yes` flag, `None` when it was not
-/// passed: then the operator is asked, and an unattended command fails naming
-/// the flag. Refuses a key id the user does not own.
+/// Deletes one of the user's access keys once the operator confirms it.
+/// `yes` is what the command's `--yes` flag answered, or `None` when the flag
+/// was not passed. Then the operator is asked, and an unattended command fails
+/// with an error that names `--yes`. Refuses a key id the user does not own.
 pub async fn revoke_access_key_for_user(
     printer: &Printer,
     profile: &str,

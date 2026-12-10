@@ -19,11 +19,11 @@ use crate::{unattended, yes_no, CliError, CliErrorKind};
 
 /// Status to stdout, warnings and errors to stderr, notifications to the
 /// desktop or to a relay command (`NOTIFY_RELAY_ENV`). While status output is
-/// off (`quiet`), no status. While it is off or the command runs unattended
-/// (`unattended`), no notifications either: a notification calls a person to
-/// a command they started, and a command whose output a program reads or that
-/// nobody attends has no such person. Its failure reaches its caller through
-/// the exit status and stderr.
+/// off (`quiet`), it writes no status. While status output is off or the
+/// command runs unattended (`unattended`), it raises no notifications either.
+/// A notification calls a person to a command they started, and a command
+/// whose output another program reads, or that nobody attends, has no such
+/// person. Its failure reaches its caller through the exit status and stderr.
 #[derive(Debug, Clone, Default)]
 pub struct Printer;
 
@@ -231,7 +231,7 @@ fn status(line: impl std::fmt::Display) {
 // Internal: Notifications.
 // ----------------------------------------------------------------------------
 
-/// Whether a notification is raised (`Printer`).
+/// Whether a notification is raised. `Printer` says when it is not, and why.
 fn notifies() -> bool {
     !quiet() && !unattended()
 }

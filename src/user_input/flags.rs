@@ -12,9 +12,10 @@ define_cli_user_error!(
 // Public interface.
 // ----------------------------------------------------------------------------
 
-/// The answer of the one flag passed among `passed`, `None` when none was.
-/// Fails when several were, naming `flags` as written on the command line
-/// (`--sandbox, --staging or --production`).
+/// The value of the one flag that was passed, or `None` when none was. Each
+/// item of `passed` is a flag's value, `Some` when that flag was passed. When
+/// several were, fails with an error that names `flags`, written as on the
+/// command line (`--sandbox, --staging or --production`).
 ///
 /// A clap group excludes its flags only among those written at one level of
 /// the command line, so two global flags of one group both pass when one
