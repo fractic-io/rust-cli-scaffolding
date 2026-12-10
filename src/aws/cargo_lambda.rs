@@ -5,7 +5,7 @@ use walkdir::WalkDir;
 use zip::ZipArchive;
 
 use super::{
-    digest::ContentDigest,
+    helpers::ContentDigest,
     lambda_build::{lambda_build_env, LAMBDA_AARCH64_TARGET},
 };
 use crate::{

@@ -24,9 +24,10 @@ use aws_sdk_cloudformation::{
 };
 use aws_smithy_runtime_api::client::waiters::{error::WaiterError, FinalPoll};
 use clap::Args;
+use serde::{de::IgnoredAny, Deserialize};
 use tempfile::tempdir;
 
-use super::{digest::ContentDigest, shared_config::aws_config_from_profile};
+use super::{helpers::ContentDigest, shared_config::aws_config_from_profile};
 
 // Definitions.
 // ----------------------------------------------------------------------------
@@ -81,6 +82,10 @@ const CHANGE_SET_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// Key prefix of the uploaded templates.
 const TEMPLATE_PREFIX: &str = "config";
 
+/// The root template parameter that receives the bucket's name, named in
+/// `StackDeployment::bucket`.
+const DEPLOY_BUCKET_PARAMETER: &str = "DeployBucket";
+
 /// A CloudFormation stack deployed from a local directory of templates.
 pub struct StackDeployment<'a> {
     /// The stack, created by its first deployment.
@@ -88,7 +93,8 @@ pub struct StackDeployment<'a> {
     /// Region of the stack and of `bucket`.
     pub region: &'a str,
     /// Bucket the templates are uploaded to, created if it does not exist.
-    /// The root template receives its name as the `DeployBucket` parameter.
+    /// A root template that declares a `DeployBucket` parameter receives its
+    /// name there.
     pub bucket: &'a str,
     /// Directory of YAML templates. A template nests another (a stack or a
     /// stack set) by giving the other's path, relative to itself, on the
@@ -269,6 +275,9 @@ pub async fn deploy_stack_from_dir(
 
     let packaged =
         tempdir().map_err(|e| CriticalError::with_debug("failed to get temp dir", &e))?;
+    if root_template_declares(&template_dir.join(entrypoint), DEPLOY_BUCKET_PARAMETER)? {
+        parameters.insert(DEPLOY_BUCKET_PARAMETER.to_string(), bucket.to_string());
+    }
     let root_key = package_templates(template_dir, entrypoint, packaged.path(), &|key| {
         format!("https://s3.amazonaws.com/{bucket}/{TEMPLATE_PREFIX}/{key}")
     })?;
@@ -282,7 +291,6 @@ pub async fn deploy_stack_from_dir(
         packaged.path(),
     )
     .await?;
-    parameters.insert("DeployBucket".to_string(), bucket.to_string());
 
     let stack = PreparedDeployment {
         client: &client,
@@ -752,6 +760,24 @@ fn is_no_updates_error(error: &SdkError<UpdateStackError>) -> bool {
     })
 }
 
+/// Whether the template at `path` declares the parameter `name`. The
+/// template may be YAML or JSON, and the YAML parser reads the short form of
+/// an intrinsic function (`!Sub`) as a tag.
+fn root_template_declares(path: &Path, name: &str) -> Result<bool, CliError> {
+    #[derive(Deserialize)]
+    struct Template {
+        #[serde(rename = "Parameters", default)]
+        parameters: HashMap<String, IgnoredAny>,
+    }
+
+    let shown = path.display().to_string();
+    let content =
+        fs::read_to_string(path).map_err(|e| TemplateUnreadable::with_debug(&shown, &e))?;
+    let template: Template =
+        serde_yaml::from_str(&content).map_err(|e| TemplateUnreadable::with_debug(&shown, &e))?;
+    Ok(template.parameters.contains_key(name))
+}
+
 // Internal: Packaging.
 // ----------------------------------------------------------------------------
 
@@ -833,11 +859,6 @@ impl TemplatePackager<'_> {
     /// The template that `template` (named `name`) nests as `url`.
     fn resolve(&self, template: &Path, name: &str, url: &str) -> Result<PathBuf, CliError> {
         let invalid = |reason: &str| NestedTemplateInvalid::new(name, url, reason);
-        if url.is_empty() || url.starts_with('!') || url.contains("://") {
-            return Err(invalid(
-                "give the path of the nested template, relative to this one, on the TemplateURL line",
-            ));
-        }
         let nested = template
             .parent()
             .unwrap_or(self.dir)
@@ -901,6 +922,32 @@ mod tests {
         let path = dir.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn a_root_template_is_read_for_its_parameters_despite_short_form_functions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = [
+            "AWSTemplateFormatVersion: '2010-09-09'",
+            "Parameters:",
+            "  DeployBucket:",
+            "    Type: String",
+            "Conditions:",
+            "  HasBucket: !Not [!Equals [!Ref DeployBucket, \"\"]]",
+            "Resources:",
+            "  Child:",
+            "    Type: AWS::CloudFormation::Stack",
+            "    Properties:",
+            "      TemplateURL: a.yaml",
+            "      Parameters:",
+            "        Arn: !GetAtt Role.Arn",
+        ];
+        write(dir.path(), "root.yaml", &root.join("\n"));
+        write(dir.path(), "plain.json", r#"{"Resources": {}}"#);
+        let root = dir.path().join("root.yaml");
+        assert!(root_template_declares(&root, "DeployBucket").unwrap());
+        assert!(!root_template_declares(&root, "Missing").unwrap());
+        assert!(!root_template_declares(&dir.path().join("plain.json"), "DeployBucket").unwrap());
     }
 
     /// Packages `files` from `root.yaml`; returns each written file by its
@@ -983,11 +1030,7 @@ mod tests {
             .unwrap_err()
         };
         for (url, reason) in [
-            (
-                "!Sub \"https://s3.amazonaws.com/${DeployBucket}/config/a.yaml\"",
-                "give the path",
-            ),
-            ("", "give the path"),
+            ("", "not a file"),
             ("missing.yaml", "not a file"),
             ("../root.yaml", "not a file"),
             ("a.yaml", "nests this template in turn"),
