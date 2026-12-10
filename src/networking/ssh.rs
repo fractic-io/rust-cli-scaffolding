@@ -534,8 +534,6 @@ async fn connect(
         .user_known_hosts_file(connect_opt.known_hosts_file_or_default())
         .connect_timeout(connect_opt.connect_timeout_or_default())
         .server_alive_interval(SERVER_ALIVE_INTERVAL);
-    // The master reads its configuration when it starts, which `connect`
-    // waits for, so the file can go once it returns.
     let _config = match connect_opt.host_key_alias {
         Some(alias) => {
             let config = host_key_alias_config(alias)?;
@@ -556,8 +554,7 @@ async fn connect(
 }
 
 /// An ssh configuration file that sets `HostKeyAlias` and then reads the
-/// files ssh reads without one. `openssh` passes no other `-o` options, and
-/// `-F` replaces the user's and the system's configuration.
+/// files ssh reads without `-F` (`_/fragile/openssh_host_key_alias.md`).
 fn host_key_alias_config(alias: &str) -> Result<NamedTempFile, CliError> {
     let mut config = NamedTempFile::new().map_err(|e| IOError::with_debug(&e))?;
     write!(config, "{}", host_key_alias_config_text(alias)).map_err(|e| IOError::with_debug(&e))?;
