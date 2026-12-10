@@ -19,8 +19,11 @@ use crate::{unattended, yes_no, CliError, CliErrorKind};
 
 /// Status to stdout, warnings and errors to stderr, notifications to the
 /// desktop or to a relay command (`NOTIFY_RELAY_ENV`). While status output is
-/// off (`quiet`), no status and no notifications. An unattended command
-/// (`unattended`) raises no notifications either.
+/// off (`quiet`), no status. While it is off or the command runs unattended
+/// (`unattended`), no notifications either: a notification calls a person to
+/// a command they started, and a command whose output a program reads or that
+/// nobody attends has no such person. Its failure reaches its caller through
+/// the exit status and stderr.
 #[derive(Debug, Clone, Default)]
 pub struct Printer;
 
@@ -139,8 +142,7 @@ impl Printer {
     ///
     /// Hands the notification to the relay command when one is set
     /// (`NOTIFY_RELAY_ENV`). Without a relay, or when it fails, shows the
-    /// notification directly, unless the process runs inside SSH. Does nothing
-    /// while status output is off (`quiet`) or in an unattended command.
+    /// notification directly, unless the process runs inside SSH.
     pub fn notify(&self, kind: NotifyKind, title: &str, message: &str) {
         if !notifies() {
             return;
@@ -213,9 +215,8 @@ impl Drop for StatusBarPrinter {
 static QUIET: AtomicBool = AtomicBool::new(false);
 
 /// Whether status output is off. Then the printer writes no status (sections,
-/// info, success, the closing lines of `Tty::close`, status bars) and raises
-/// no notifications: stdout carries only what the command itself prints, for
-/// a caller that parses it, and a scripted failure is not a desktop alert.
+/// info, success, the closing lines of `Tty::close`, status bars): stdout
+/// carries only what the command itself prints, for a caller that parses it.
 /// Warnings and errors go to stderr.
 fn quiet() -> bool {
     QUIET.load(Ordering::Relaxed)
@@ -230,10 +231,7 @@ fn status(line: impl std::fmt::Display) {
 // Internal: Notifications.
 // ----------------------------------------------------------------------------
 
-/// Whether a notification is raised. A notification calls a person to a
-/// command they started: one whose output a program reads (`quiet`) or that
-/// nobody attends has no such person, and its failure reaches its caller
-/// through the exit status and stderr.
+/// Whether a notification is raised (`Printer`).
 fn notifies() -> bool {
     !quiet() && !unattended()
 }

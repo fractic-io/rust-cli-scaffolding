@@ -29,7 +29,7 @@ where
 
         // In case resize has borders, set background color to the top-left
         // pixel of source image.
-        let bg_color = wand.get_image_pixel_color(0, 0).unwrap_or(black());
+        let bg_color = wand.get_image_pixel_color(0, 0).unwrap_or_else(black);
 
         let orig_aspect = orig_w as f64 / orig_h as f64;
 

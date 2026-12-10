@@ -66,7 +66,7 @@ impl fmt::Display for dyn CliErrorTrait {
 impl std::error::Error for dyn CliErrorTrait {}
 
 // Annotations.
-// --------------------------------------------------
+// ----------------------------------------------------------------------------
 
 pub trait AnnotatableResult {
     fn annotate(self, annotation: &'static str) -> Self;
@@ -81,8 +81,8 @@ impl<T> AnnotatableResult for Result<T, CliError> {
     }
 }
 
-// Definining custom CLI errors.
-// --------------------------------------------------
+// Defining custom CLI errors.
+// ----------------------------------------------------------------------------
 
 pub struct CliErrorContext;
 
@@ -148,13 +148,12 @@ macro_rules! define_cli_error {
 
         impl $name {
             /// Stable grouping key: `module_path!()::TypeName`.
-            #[allow(
-                dead_code,
-                reason = "read only by the constructors, which a crate may declare an error without calling"
-            )]
             pub const FINGERPRINT: &str = concat!(module_path!(), "::", stringify!($name));
 
-            #[allow(dead_code, reason = "a crate may raise an error only through `with_debug`")]
+            #[allow(
+                dead_code,
+                reason = "every error gets both constructors and may be built with only one"
+            )]
             #[allow(
                 clippy::new_ret_no_self,
                 reason = "callers rely on `new` returning the boxed `CliError`"
@@ -180,7 +179,10 @@ macro_rules! define_cli_error {
                 Box::new(error)
             }
 
-            #[allow(dead_code, reason = "a crate may raise an error only through `new`")]
+            #[allow(
+                dead_code,
+                reason = "every error gets both constructors and may be built with only one"
+            )]
             #[track_caller]
             pub fn with_debug<D>(
                 $($arg: $argtype,)*
@@ -246,7 +248,7 @@ macro_rules! define_cli_user_error {
 }
 
 // Standard errors.
-// --------------------------------------------------
+// ----------------------------------------------------------------------------
 
 define_cli_error!(CriticalError, "Unexpected: {details}.", { details: &str });
 define_cli_error!(MultithreadingError, "Error executing child threads.");
@@ -256,7 +258,7 @@ define_cli_error!(InvalidUTF8, "Could not parse bytes as UTF-8.");
 define_cli_error!(@kind CliErrorKind::Cancelled, UserCancelled, "User cancelled operation.", {});
 
 // Conversion from ServerError.
-// --------------------------------------------------
+// ----------------------------------------------------------------------------
 
 #[derive(Debug)]
 struct FromServerError(fractic_server_error::ServerError, Vec<&'static str>);
@@ -302,7 +304,7 @@ impl From<fractic_server_error::ServerError> for CliError {
 }
 
 // Tests.
-// --------------------------------------------------
+// ----------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

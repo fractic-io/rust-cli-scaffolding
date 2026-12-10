@@ -31,7 +31,7 @@ define_cli_user_error!(
 // ----------------------------------------------------------------------------
 
 /// Whether nobody attends this process ([`UNATTENDED_ENV`], read once).
-pub fn unattended() -> bool {
+pub(crate) fn unattended() -> bool {
     #[cfg(test)]
     if let Some(forced) = tests::forced() {
         return forced;
@@ -78,15 +78,7 @@ pub(crate) fn needs_flag(flag: &str) -> CliError {
 
 /// [`require_attended`] for the question `prompt`.
 pub(crate) fn require_attended_question(prompt: &str) -> Result<(), CliError> {
-    if unattended() {
-        return Err(unanswerable(prompt));
-    }
-    Ok(())
-}
-
-/// The error of the question `prompt` in an unattended command.
-pub(crate) fn unanswerable(prompt: &str) -> CliError {
-    NeedsSomeoneAtTheTerminal::new(&format!("\"{prompt}\""), UNATTENDED_ENV)
+    require_attended(&format!("\"{prompt}\""))
 }
 
 // Tests.

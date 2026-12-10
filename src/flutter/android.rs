@@ -143,8 +143,8 @@ pub async fn kill_android_emulator(
     Ok(())
 }
 
-// Helper functions.
-// -----------------------------------------
+// Helpers.
+// ----------------------------------------------------------------------------
 
 fn port_number_from_avd_id(avd_id: &str) -> u32 {
     deterministic_number_from_string(avd_id, 5600, 5800)
