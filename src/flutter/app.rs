@@ -77,7 +77,7 @@ pub fn flutter_build(
     // Constants.
     // ==
     let options = options.unwrap_or_default();
-    let flavor_str = options.flavor.map_or("".to_string(), |f| format!("-{f}"));
+    let flavor_str = options.flavor.map_or_else(String::new, |f| format!("-{f}"));
     let output_path_suffix = match build_type {
         BuildType::Debug => "debug",
         BuildType::Profile => "profile",
