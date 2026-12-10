@@ -2,10 +2,7 @@
   # The programs the `aws-lambda` helpers run. A consumer adds
   # `packages.<system>.lambda-build-tools` to its devshell, next to a Rust
   # toolchain with the Lambda targets it builds for.
-  #
-  # Unstable until a stable channel's SAM translator accepts `SecurityPolicy`
-  # and `EndpointAccessMode` on an `AWS::Serverless::Api`.
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
   outputs =
     { self, nixpkgs }:
@@ -22,9 +19,7 @@
             let
               pkgs = nixpkgs.legacyPackages.${system};
 
-              # nixpkgs builds the SAM CLI with aws-lambda-builders 1.61, whose
-              # Rust workflow refuses to run without a flag that SAM no longer
-              # passes. SAM itself requires 1.68.
+              # A newer aws-lambda-builders than nixpkgs': _/fragile/aws_lambda_builders.md.
               python3 = pkgs.python3.override {
                 packageOverrides = pyFinal: pyPrev: {
                   aws-lambda-builders = pyPrev.aws-lambda-builders.overridePythonAttrs (old: rec {

@@ -79,23 +79,23 @@ pub struct SshConnectOptions<'a> {
 }
 
 impl<'a> SshConnectOptions<'a> {
-    pub fn port_or_default(&self) -> u16 {
+    fn port_or_default(&self) -> u16 {
         self.port.unwrap_or(22)
     }
 
-    pub fn identity_file_or_default(&self) -> String {
+    fn identity_file_or_default(&self) -> String {
         self.identity_file
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "~/.ssh/id_rsa".to_string())
     }
 
-    pub fn known_hosts_file_or_default(&self) -> String {
+    fn known_hosts_file_or_default(&self) -> String {
         self.known_hosts_file
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "~/.ssh/known_hosts".to_string())
     }
 
-    pub fn connect_timeout_or_default(&self) -> Duration {
+    fn connect_timeout_or_default(&self) -> Duration {
         self.connect_timeout.unwrap_or(Duration::from_secs(10))
     }
 
@@ -153,13 +153,9 @@ pub async fn wait_until_ssh_available<'a>(
     hostname: &str,
     connect_options: Option<SshConnectOptions<'a>>,
 ) -> Result<String, CliError> {
-    let port = connect_options
-        .as_ref()
-        .and_then(|co| co.port)
-        .unwrap_or(22);
-    let known_hosts_file = connect_options
-        .unwrap_or_default()
-        .known_hosts_file_or_default();
+    let defaulted = connect_options.unwrap_or_default();
+    let port = defaulted.port_or_default();
+    let known_hosts_file = defaulted.known_hosts_file_or_default();
 
     // First, wait for socket to be open.
     let ip = wait_until_socket_open(pr, hostname, port).await?;

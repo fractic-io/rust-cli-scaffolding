@@ -2,7 +2,8 @@ use clap::Args;
 use strum::IntoEnumIterator as _;
 
 use crate::{
-    define_cli_user_error, given_or_ask, CliError, DeploymentEnv, Selectable as _, UserPreferences,
+    given_or_ask, user_input::exclusive_flag, CliError, DeploymentEnv, Selectable as _,
+    UserPreferences,
 };
 
 // Definitions.
@@ -10,12 +11,6 @@ use crate::{
 
 /// The environment flags as an error names them.
 const ENV_FLAGS: &str = "--sandbox, --staging or --production";
-
-define_cli_user_error!(
-    SeveralEnvironments,
-    "Pass only one of {flags}.",
-    { flags: &str }
-);
 
 /// Key under which the sandbox account is remembered in the user preferences.
 const SANDBOX_ACCOUNT_ID_KEY: &str = "sandbox_account_id";
@@ -54,26 +49,15 @@ pub struct SandboxAccountArgs {
 impl DeploymentEnvArgs {
     /// The environment a flag names, or else the one the user selects.
     pub fn get_or_ask(&self) -> Result<DeploymentEnv, CliError> {
-        given_or_ask(ENV_FLAGS, self.given()?, || DeploymentEnv::iter().select())
-    }
-
-    /// Clap applies the group's exclusion only among flags written at one
-    /// level of the command line, not to one before and one after a
-    /// subcommand, so it is checked here.
-    fn given(&self) -> Result<Option<DeploymentEnv>, CliError> {
-        let given = [
-            (self.sandbox, DeploymentEnv::Sandbox),
-            (self.staging, DeploymentEnv::Staging),
-            (self.production, DeploymentEnv::Production),
-        ]
-        .into_iter()
-        .filter_map(|(passed, env)| passed.then_some(env))
-        .collect::<Vec<_>>();
-        match given.as_slice() {
-            [] => Ok(None),
-            [env] => Ok(Some(*env)),
-            _ => Err(SeveralEnvironments::new(ENV_FLAGS)),
-        }
+        let given = exclusive_flag(
+            ENV_FLAGS,
+            [
+                self.sandbox.then_some(DeploymentEnv::Sandbox),
+                self.staging.then_some(DeploymentEnv::Staging),
+                self.production.then_some(DeploymentEnv::Production),
+            ],
+        )?;
+        given_or_ask(ENV_FLAGS, given, || DeploymentEnv::iter().select())
     }
 }
 
