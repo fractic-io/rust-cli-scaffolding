@@ -9,7 +9,7 @@ use std::{
 
 use crate::{
     define_cli_error, define_cli_user_error, s3_create_bucket_if_not_exists, s3_upload_dir,
-    unattended, CliError, IOError, NotifyKind, Printer,
+    unattended, user_input::exclusive_flag, CliError, IOError, NotifyKind, Printer,
 };
 use aws_sdk_cloudformation::{
     client::Waiters,
@@ -54,10 +54,6 @@ define_cli_error!(
     RootTemplateUnreadable,
     "Failed to read the parameters of the root template '{path}'.",
     { path: &str }
-);
-define_cli_user_error!(
-    BothUpdateFlags,
-    "Pass either --no-verify or --execute-change-set, not both."
 );
 define_cli_user_error!(
     ChangeSetNotExecutable,
@@ -152,14 +148,14 @@ impl StackUpdateArgs {
     }
 
     fn mode(&self) -> Result<UpdateMode<'_>, CliError> {
-        match (self.no_verify, &self.execute_change_set) {
-            // Clap's exclusion holds only among flags at one level of the
-            // command line, and these two are global.
-            (true, Some(_)) => Err(BothUpdateFlags::new()),
-            (true, None) => Ok(UpdateMode::Direct),
-            (false, Some(name)) => Ok(UpdateMode::Execute(name)),
-            (false, None) => Ok(UpdateMode::Propose),
-        }
+        let given = exclusive_flag(
+            "--no-verify or --execute-change-set",
+            [
+                self.no_verify.then_some(UpdateMode::Direct),
+                self.execute_change_set.as_deref().map(UpdateMode::Execute),
+            ],
+        )?;
+        Ok(given.unwrap_or(UpdateMode::Propose))
     }
 }
 
@@ -263,14 +259,16 @@ pub async fn deploy_stack_from_dir(
         mut parameters,
         update,
     } = deployment;
-    let mode = update.mode()?;
     let client = Client::new(&aws_config_from_profile(profile, region).await);
-
-    if let UpdateMode::Execute(change_set) = mode {
-        let change_set = ChangeSet::new(&client, stack_name, change_set);
-        change_set.execute(pr).await?;
-        return Ok(StackDeployed::Deployed);
-    }
+    let propose = match update.mode()? {
+        UpdateMode::Execute(change_set) => {
+            let change_set = ChangeSet::new(&client, stack_name, change_set);
+            change_set.execute(pr).await?;
+            return Ok(StackDeployed::Deployed);
+        }
+        UpdateMode::Direct => false,
+        UpdateMode::Propose => true,
+    };
 
     s3_create_bucket_if_not_exists(pr, profile, region, bucket).await?;
     s3_upload_dir(pr, profile, region, bucket, TEMPLATE_PREFIX, template_dir).await?;
@@ -303,28 +301,23 @@ pub async fn deploy_stack_from_dir(
         stack.create(pr).await?;
         return Ok(StackDeployed::Deployed);
     }
-    match mode {
-        UpdateMode::Direct => {
-            stack.update(pr).await?;
-            Ok(StackDeployed::Deployed)
-        }
-        UpdateMode::Propose => {
-            let Some(change_set) = stack.propose(pr).await? else {
-                return Ok(StackDeployed::Deployed);
-            };
-            if unattended() {
-                pr.important(&format!(
-                    "Nothing is applied yet. To apply change set '{}', run this command again \
-                     with --execute-change-set {}.",
-                    change_set.name, change_set.name
-                ));
-                return Ok(StackDeployed::Proposed);
-            }
-            change_set.wait_until_executed(pr).await?;
-            Ok(StackDeployed::Deployed)
-        }
-        UpdateMode::Execute(_) => unreachable!("handled before the upload"),
+    if !propose {
+        stack.update(pr).await?;
+        return Ok(StackDeployed::Deployed);
     }
+    let Some(change_set) = stack.propose(pr).await? else {
+        return Ok(StackDeployed::Deployed);
+    };
+    if unattended() {
+        pr.important(&format!(
+            "Nothing is applied yet. To apply change set '{}', run this command again \
+             with --execute-change-set {}.",
+            change_set.name, change_set.name
+        ));
+        return Ok(StackDeployed::Proposed);
+    }
+    change_set.wait_until_executed(pr).await?;
+    Ok(StackDeployed::Deployed)
 }
 
 // Internal.
@@ -392,7 +385,7 @@ impl PreparedDeployment<'_> {
             Err(e) => return Err(CloudFormationDeploymentFailed::with_debug(stack_name, &e)),
         }
         pr.info("Deployment initiated. Polling status...");
-        self.wait_for_update().await?;
+        wait_for_update(self.client, self.stack_name).await?;
         pr.info("Deployment succeeded.");
         Ok(())
     }
@@ -458,10 +451,6 @@ impl PreparedDeployment<'_> {
             }
             e => Err(CloudFormationDeploymentFailed::with_debug(stack_name, &e)),
         }
-    }
-
-    async fn wait_for_update(&self) -> Result<(), CliError> {
-        wait_for_update(self.client, self.stack_name).await
     }
 }
 
@@ -904,6 +893,10 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(error.kind(), crate::CliErrorKind::User);
+        assert_eq!(
+            error.message(),
+            "Pass only one of --no-verify or --execute-change-set."
+        );
     }
 
     fn line(action: ChangeAction, replacement: Option<Replacement>) -> ResourceChangeLine {

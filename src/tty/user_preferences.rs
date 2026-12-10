@@ -10,7 +10,7 @@ use serde_yaml::Value;
 
 use crate::{
     define_cli_error, mkdir_p, unattended,
-    user_input::{needs_flag, unanswerable},
+    user_input::{needs_flag, require_attended_question},
     CliError, Printer,
 };
 
@@ -210,15 +210,15 @@ impl UserPreferences {
             None => None,
         };
         if unattended() {
-            return match (remembered, flag) {
-                (Some(remembered), _) => {
-                    Printer::new().info(&format!("{prompt}: {remembered} (remembered)"));
-                    Ok(Some(remembered))
-                }
-                (None, Some(flag)) => Err(needs_flag(flag)),
-                (None, None) => Err(unanswerable(prompt)),
-            };
+            if let Some(remembered) = remembered {
+                Printer::new().info(&format!("{prompt}: {remembered} (remembered)"));
+                return Ok(Some(remembered));
+            }
+            if let Some(flag) = flag {
+                return Err(needs_flag(flag));
+            }
         }
+        require_attended_question(prompt)?;
 
         Printer::new().input_required(prompt);
         if let Some(ref remembered) = remembered {

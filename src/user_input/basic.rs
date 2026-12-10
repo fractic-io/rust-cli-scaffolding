@@ -5,7 +5,7 @@ use tokio::{io::AsyncBufReadExt as _, time::timeout};
 
 use crate::{define_cli_error, unattended, CliError, IOError, UserCancelled};
 
-use super::unattended::require_attended_question;
+use super::require_attended_question;
 
 define_cli_error!(PromptError, "Prompt failed.");
 

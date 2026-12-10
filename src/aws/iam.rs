@@ -1,4 +1,4 @@
-use crate::{define_cli_error, CliError, Printer, UserCancelled};
+use crate::{define_cli_error, given_or_ask, CliError, Printer, UserCancelled};
 use aws_sdk_iam::{
     types::{AccessKeyMetadata, StatusType},
     Client,
@@ -114,15 +114,17 @@ pub async fn rotate_access_key_for_user(
     formatted.map(|_| ())
 }
 
-/// Deletes one of the user's access keys, after asking the operator to
-/// confirm when `confirm` is set. Refuses a key id the user does not own.
+/// Deletes one of the user's access keys once the operator confirms it.
+/// `yes` is what the command's `--yes` flag answered, or `None` when the flag
+/// was not passed. Then the operator is asked, and an unattended command fails
+/// with an error that names `--yes`. Refuses a key id the user does not own.
 pub async fn revoke_access_key_for_user(
     printer: &Printer,
     profile: &str,
     region: &str,
     username: &str,
     access_key_id: &str,
-    confirm: bool,
+    yes: Option<bool>,
 ) -> Result<(), CliError> {
     let client = Client::new(&aws_config_from_profile(profile, region).await);
     let owned = list_access_keys(&client, username)
@@ -132,11 +134,12 @@ pub async fn revoke_access_key_for_user(
     if !owned {
         return Err(IamAccessKeyNotFound::new(access_key_id, username));
     }
-    if confirm
-        && !printer.yes_no(&format!(
+    let confirmed = given_or_ask("--yes", yes, || {
+        printer.yes_no(&format!(
             "Permanently revoke access key '{access_key_id}' of user '{username}'?"
-        ))?
-    {
+        ))
+    })?;
+    if !confirmed {
         return Err(UserCancelled::new());
     }
     delete_access_key(printer, &client, username, access_key_id).await?;

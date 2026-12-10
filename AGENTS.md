@@ -31,8 +31,7 @@ of the services it calls; `aws` is all of them.
   `require_attended` first, so that such a command fails at once instead of
   waiting. A question a flag can answer goes through `given_or_ask`, or
   `given_or_ask_pref` when its last answer is remembered, and the failure
-  then names the flag. Such a command raises no notification
-  (`Printer::notify`).
+  then names the flag. Such a command raises no notification (`Printer`).
 - An AWS helper is a free `pub async fn` in `src/aws/<service>.rs`. A new
   service gets a `mod` and `pub use` in `src/aws/mod.rs` behind a new
   `aws-<service>` feature, which `aws` lists; a terminal / file / input
