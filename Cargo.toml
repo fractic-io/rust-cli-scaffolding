@@ -151,7 +151,3 @@ networking = [
     "tokio/net",
     "tokio/fs",
 ]
-
-[lints.clippy]
-# Constructing an error reports it, so a fallback must be built only when it is taken.
-or_fun_call = "warn"
