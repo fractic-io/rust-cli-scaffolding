@@ -29,7 +29,7 @@ impl ContentDigest {
 }
 
 /// The files under `dir`, each with its path relative to `dir`, sorted by
-/// that path.
+/// path component (`api/` before `api-worker/`, which a string sort reverses).
 pub(super) fn sorted_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
     let mut files = Vec::new();
     for entry in WalkDir::new(dir) {
@@ -44,6 +44,30 @@ pub(super) fn sorted_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, CliErro
             files.push((name, path));
         }
     }
-    files.sort();
+    files.sort_by(|(_, a), (_, b)| a.cmp(b));
     Ok(files)
+}
+
+// Tests.
+// ----------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_are_sorted_by_path_component() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["api-worker/a", "api/a", "b"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, name).unwrap();
+        }
+        let names: Vec<_> = sorted_files(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, ["api/a", "api-worker/a", "b"]);
+    }
 }
