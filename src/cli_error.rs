@@ -266,12 +266,10 @@ struct FromServerError(fractic_server_error::ServerError, Vec<&'static str>);
 impl CliErrorTrait for FromServerError {
     /// A user error exactly when the error's record has kind `user`.
     fn kind(&self) -> CliErrorKind {
-        match ErrorKind::of(&*self.0) {
-            ErrorKind::User => CliErrorKind::User,
-            ErrorKind::Critical
-            | ErrorKind::Internal
-            | ErrorKind::Client
-            | ErrorKind::Sensitive => CliErrorKind::Failure,
+        if ErrorKind::of(&*self.0) == ErrorKind::User {
+            CliErrorKind::User
+        } else {
+            CliErrorKind::Failure
         }
     }
     fn tag(&self) -> Option<String> {
