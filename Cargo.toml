@@ -1,6 +1,6 @@
 [package]
 name = "fractic-cli-scaffolding"
-version = "0.2.0-beta.1"
+version = "0.2.0"
 authors = ["Mart van Buren <mart@fractic.io>"]
 edition = "2021"
 description = "Scaffolding for operator CLIs: terminal sections, prompts, error types, and helpers for AWS, Docker, Flutter, git, images and networking."
@@ -21,8 +21,8 @@ argon2 = "^0.5.3"
 clap = { version = "^4.5.20", features = ["derive"] }
 colored = "^3.1.1"
 flate2 = "^1.0.35"
-fractic-core = { version = "0.2.0-beta.1", git = "https://github.com/fractic-io/rust-core.git" }
-fractic-server-error = { version = "0.6.0-beta.1", git = "https://github.com/fractic-io/rust-server-error.git" }
+fractic-core = { version = "0.2.0", git = "https://github.com/fractic-io/rust-core.git" }
+fractic-server-error = { version = "0.6.0", git = "https://github.com/fractic-io/rust-server-error.git" }
 fs_extra = "^1.3.0"
 inquire = "^0.9.4"
 notify-rust = "^4.11.7"
