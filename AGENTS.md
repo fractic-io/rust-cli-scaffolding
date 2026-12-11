@@ -9,13 +9,10 @@ feature-gated helpers for AWS (CloudFormation, SAM, cargo-lambda, Cognito,
 S3, Secrets, SSM, Route53, ECS, …), Docker, Flutter / Android, git, images
 and networking (SSH, SCP, DNS, sockets).
 
-- `src/hdr/mod.rs` is the public interface: it re-exports whole modules, so
-  every `pub` item of those modules is a name a client can import, and
-  `lib.rs` re-exports it at the crate root. A helper that is not for clients
-  is `pub(crate)`. Code can move behind it freely; a name added, renamed or
-  removed there changes the interface.
-- `README.md` is also the crate's rustdoc front page, and its examples run
-  as doctests.
+- `src/hdr/mod.rs` is the public interface, which clients import from the
+  crate root. It re-exports whole modules, so every `pub` item in them is
+  exported, and a helper that is not for clients is `pub(crate)`. `README.md`
+  is also the rustdoc front page, so `cargo test` compiles its examples.
 - Each AWS service has its own `aws-<service>` feature, so that a consumer
   compiles only the SDK crates of the services it calls. What several
   service files share goes in `src/aws/+.rs`, the module's helpers file. A
